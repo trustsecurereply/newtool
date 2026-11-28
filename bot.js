@@ -1331,6 +1331,7 @@ let emailQueueProcessorInterval; // To hold the interval ID
 let pauseTimeout;
 let probeInterval;
 let lastNoLeadsLogTime = 0; // Tracks when "No unsent leads" was last logged
+let lastPausedLogTime = 0; // Tracks when "Email queue processor is currently paused" was last logged
 let consecutiveNoLeadsCount = 0; // Tracks consecutive times no leads are found
 const MAX_CONSECUTIVE_NO_LEADS = 6; // Threshold for stopping email processor
 
@@ -1554,7 +1555,12 @@ async function emailQueueProcessor() {
     return;
   }
   if (emailSendingPaused || limitCheckPaused) {
-    console.log('Email queue processor is currently paused.');
+    const now = Date.now();
+    const oneHour = 60 * 60 * 1000;
+    if (now - lastPausedLogTime > oneHour) {
+      console.log('Email queue processor is currently paused.');
+      lastPausedLogTime = now;
+    }
     return;
   }
 
