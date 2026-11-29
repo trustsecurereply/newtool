@@ -1891,9 +1891,6 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
   }
 
     for (const tld of tldsToSearch) {
-    let tldSuccess = false;
-    let allEngineLinks = [];
-
     // Search engines list (defined once per TLD, reused across proxy attempts)
     const getEnginePageUrl = (baseUrl, engineName, page) => {
       if (page === 0) return baseUrl;
@@ -2088,7 +2085,7 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
         let currentProxy = null; // Start with direct connection
         let lastProxy = null;
 
-        while (!tldSuccess && proxyAttempts <= maxProxyAttempts) {
+        while (proxyAttempts <= maxProxyAttempts) {
           // Relaunch browser when proxy changes (including proxy -> direct)
           if (currentProxy !== lastProxy) {
             try {
@@ -2231,7 +2228,67 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
                 break; // Break engine loop, restart with new proxy
               }
               if (engineLinks.length > 0) {
-                allEngineLinks.push(...engineLinks);
+                // Filter and yield each website from this engine immediately for scraping
+                const filtered = engineLinks.filter(link => {
+                  try {
+                    const url = new URL(link);
+                    const host = url.hostname.toLowerCase();
+                    const linkLower = link.toLowerCase();
+                    const path = url.pathname.toLowerCase();
+
+                    // Exclude search engine domains themselves
+                    if (excludedDomainsLower.some(d => host.includes(d) || host === d)) {
+                      return false;
+                    }
+
+                    // Exclude subdomains of search engines and useless sites
+                    if (excludedDomainsLower.some(d => host.endsWith('.' + d.replace('.', '\\.')))) {
+                      return false;
+                    }
+
+                    // Exclude Bing redirect/click tracking links
+                    if (linkLower.includes('/ck/a?') || linkLower.includes('bing.com/ck/a')) {
+                      return false;
+                    }
+
+                    // Exclude google translate and similar redirect services
+                    if (linkLower.includes('translate.google.com/translate') ||
+                        linkLower.includes('google.com/url') ||
+                        linkLower.includes('webcache.googleusercontent.com')) {
+                      return false;
+                    }
+
+                    // Exclude rubbish path patterns (directories, aggregators, listings, etc.)
+                    if (RUBBISH_PATH_PATTERNS.some(pat => path.includes(pat))) {
+                      return false;
+                    }
+
+                    // Exclude URLs with query parameters that look like search/tracking
+                    const searchParams = url.search.toLowerCase();
+                    if (searchParams.includes('utm_source') || searchParams.includes('utm_medium') ||
+                        searchParams.includes('utm_campaign') || searchParams.includes('fbclid') ||
+                        searchParams.includes('gclid') || searchParams.includes('ref=') ||
+                        searchParams.includes('source=') || searchParams.includes('medium=')) {
+                      return false;
+                    }
+
+                    // Exclude very short paths that are likely search results pages
+                    if (path === '/' || path === '/index' || path === '/index.html' || path === '/home') {
+                      return false;
+                    }
+
+                    const hasIrrelevantKeyword = CONFIG.irrelevantKeywords.some(keyword => linkLower.includes(keyword));
+                    return !hasIrrelevantKeyword;
+                  } catch (error) {
+                    return false;
+                  }
+                });
+                for (const link of filtered) {
+                  if (!allLinks.has(link)) {
+                    allLinks.add(link);
+                    yield link;
+                  }
+                }
               }
               // Delay between engines to reduce rate limiting and captcha triggering
               await wait(randomInt(1000, 3000));
@@ -2240,49 +2297,8 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
             if (switchedProxy) {
               continue; // Restart while loop with new proxy
             }
-
-            if (allEngineLinks.length > 0) {
-              console.log(`[INFO] Total ${allEngineLinks.length} results from all engines for ${industry} site:${tld.substring(1)}`);
-              tldSuccess = true;
-              break; // Exit proxy retry loop - success
-            }
-
-            // All engines returned 0 or were blocked
-            if (currentProxy) {
-              // Mark this proxy as failed
-              failedProxies.add(currentProxy);
-              proxyAttempts++;
-              // Move to next proxy, skipping already-failed ones
-              currentProxyIndex++;
-              while (currentProxyIndex < proxyList.length && failedProxies.has(proxyList[currentProxyIndex])) {
-                currentProxyIndex++;
-              }
-              if (currentProxyIndex < proxyList.length) {
-                currentProxy = proxyList[currentProxyIndex];
-                console.log(`[INFO] All engines failed with proxy, switching to next proxy: ${currentProxy}`);
-                continue;
-              } else {
-                // All proxies exhausted - try direct connection as final fallback
-                console.log(`[INFO] All proxies exhausted for ${industry} site:${tld.substring(1)}, trying direct connection...`);
-                currentProxy = null;
-                continue;
-              }
-            } else {
-              // Direct connection failed - try proxies
-              currentProxyIndex = 0;
-              while (currentProxyIndex < proxyList.length && failedProxies.has(proxyList[currentProxyIndex])) {
-                currentProxyIndex++;
-              }
-              if (currentProxyIndex < proxyList.length) {
-                currentProxy = proxyList[currentProxyIndex];
-                console.log(`[INFO] Direct connection failed for ${industry} site:${tld.substring(1)}, trying proxy: ${currentProxy}`);
-                continue;
-              } else {
-                console.log(`[INFO] Direct connection failed and all proxies unavailable for ${industry} site:${tld.substring(1)}, skipping TLD`);
-                break;
-              }
-            }
-
+            // All engines processed for this TLD; move to next TLD
+            break;
           } catch (error) {
             const msg = error.message || String(error);
             console.error(`Attempt ${proxyAttempts + 1}/${maxProxyAttempts + 1} failed for TLD ${tld}: ${msg}`);
@@ -2306,74 +2322,8 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
           }
         }
 
-        // If tldSuccess, yield each filtered website immediately for scraping
-        if (tldSuccess) {
-        // Filter out excluded domains and useless sites from engine results
-        const filteredLinks = allEngineLinks.filter(link => {
-          try {
-            const url = new URL(link);
-            const host = url.hostname.toLowerCase();
-            const linkLower = link.toLowerCase();
-            const path = url.pathname.toLowerCase();
-
-            // Exclude search engine domains themselves
-            if (excludedDomainsLower.some(d => host.includes(d) || host === d)) {
-              return false;
-            }
-
-            // Exclude subdomains of search engines and useless sites
-            if (excludedDomainsLower.some(d => host.endsWith('.' + d.replace('.', '\\.')))) {
-              return false;
-            }
-
-            // Exclude Bing redirect/click tracking links
-            if (linkLower.includes('/ck/a?') || linkLower.includes('bing.com/ck/a')) {
-              return false;
-            }
-
-            // Exclude google translate and similar redirect services
-            if (linkLower.includes('translate.google.com/translate') ||
-                linkLower.includes('google.com/url') ||
-                linkLower.includes('webcache.googleusercontent.com')) {
-              return false;
-            }
-
-            // Exclude rubbish path patterns (directories, aggregators, listings, etc.)
-            if (RUBBISH_PATH_PATTERNS.some(pat => path.includes(pat))) {
-              return false;
-            }
-
-            // Exclude URLs with query parameters that look like search/tracking
-            const searchParams = url.search.toLowerCase();
-            if (searchParams.includes('utm_source') || searchParams.includes('utm_medium') ||
-                searchParams.includes('utm_campaign') || searchParams.includes('fbclid') ||
-                searchParams.includes('gclid') || searchParams.includes('ref=') ||
-                searchParams.includes('source=') || searchParams.includes('medium=')) {
-              return false;
-            }
-
-            // Exclude very short paths that are likely search results pages
-            if (path === '/' || path === '/index' || path === '/index.html' || path === '/home') {
-              return false;
-            }
-
-            const hasIrrelevantKeyword = CONFIG.irrelevantKeywords.some(keyword => linkLower.includes(keyword));
-            return !hasIrrelevantKeyword;
-          } catch (error) {
-            return false;
-          }
-        });
-
-        for (const link of filteredLinks) {
-          if (!allLinks.has(link)) {
-            allLinks.add(link);
-            yield link;
-          }
-        }
-      }
-
-      // Delay between TLD searches to avoid rate limiting
-      await wait(randomInt(500, 1500));
+        // Delay between TLD searches to avoid rate limiting
+        await wait(randomInt(500, 1500));
     }
 
     return;
