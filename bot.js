@@ -3126,7 +3126,6 @@ async function main(io) {
       console.log(`\nSearching websites for industry: ${industry}`);
 
       const processedCountryCodes = [];
-      const allWebsitesForCurrentBatch = [];
       for (let i = 0; i < COUNTRY_CODE_BATCH_SIZE; i++) {
         if (currentCountryCodeIndex >= countryCodesForSearch.length) {
           currentCountryCodeIndex = 0; // Reset country codes for the next industry cycle
@@ -3153,57 +3152,49 @@ async function main(io) {
         }
         const websites = await getWebsitesByIndustry(industry, browser, countryCode, dialingCodeToUse);
         console.log(`Found ${websites.length} websites for industry ${industry} in country ${countryCode}.`);
-        allWebsitesForCurrentBatch.push(...websites);
+
+        // Immediately scrape emails from newly found websites — don't wait for batch to complete
+        const uniqueWebsites = [...new Set(websites)].filter(w => !leads.some(l => l.website === w));
+        console.log(`[INFO] Scraping ${uniqueWebsites.length} new websites for ${industry} in country ${countryCode}...`);
+
+        for (const website of uniqueWebsites) {
+          const { emails, phoneNumbers, domain, companyName, scrapedPeople, sender } = await extractEmailsFromWebsite(website, browser);
+          // A lead is valid if we found any emails (scraped or Apollo) or Apollo contacts
+          if (emails.length > 0 || phoneNumbers.length > 0 || scrapedPeople.length > 0) {
+            const lead = {
+              website,
+              domain,
+              companyName,
+              emails,
+              phoneNumbers,
+              scrapedPeople,
+              sender,
+              industry,
+              timestamp: new Date().toISOString(),
+              emailsSent: false,
+              sentEmailLinks: [],
+            };
+            leads.push(lead);
+            saveLeads(leads);
+            console.log(`Saved new lead for ${website}. Total leads: ${leads.length}`);
+            io.emit('new-lead', lead);
+          } else {
+            console.log(`No emails found for ${website}.`);
+          }
+        }
 
         // Delay between country searches to avoid DuckDuckGo rate limiting from datacenter IP
         await wait(randomInt(5000, 10000));
       }
 
-      searchesCompletedInBatch++; // Increment after each country code batch
+      searchesCompletedInBatch++;
 
       // After processing a batch of country codes, process emails
       if (searchesCompletedInBatch >= COUNTRY_CODE_BATCH_SIZE) {
         console.log(`[INFO] Completed ${searchesCompletedInBatch} searches. Triggering email queue processor.`);
         await emailQueueProcessor();
-        searchesCompletedInBatch = 0; // Reset counter
+        searchesCompletedInBatch = 0;
       }
-
-      // Remove duplicates from allWebsitesForCurrentBatch
-      const uniqueWebsitesForCurrentBatch = [...new Set(allWebsitesForCurrentBatch)];
-      console.log(`Total unique websites found for industry ${industry} in this batch: ${uniqueWebsitesForCurrentBatch.length}`);
-
-      for (const website of uniqueWebsitesForCurrentBatch) {
-        if (leads.some(l => l.website === website)) {
-          console.log(`Skipping already processed website: ${website}`);
-          continue;
-        }
-
-        const { emails, phoneNumbers, domain, companyName, scrapedPeople, sender } = await extractEmailsFromWebsite(website, browser);
-        // A lead is valid if we found any emails (scraped or Apollo) or Apollo contacts
-        if (emails.length > 0 || phoneNumbers.length > 0 || scrapedPeople.length > 0) {
-          const lead = {
-            website,
-            domain, // Store the extracted domain
-            companyName, // Store the extracted company name
-            emails, // Emails found via scraping and Apollo (excluding sender)
-            phoneNumbers, // Phone numbers found via scraping
-            scrapedPeople, // All relevant Apollo contacts
-            sender, // The selected sender contact from Apollo
-            industry,
-            timestamp: new Date().toISOString(),
-            emailsSent: false,
-            sentEmailLinks: [],
-          };
-          leads.push(lead);
-          saveLeads(leads);
-          console.log(`Saved new lead for ${website}. Total leads: ${leads.length}`); // Added log
-          io.emit('new-lead', lead);
-        } else {
-          console.log(`No emails found for ${website}.`); // Added log
-        }
-      }
-
-      // After processing a batch of country codes for the current industry, wait
       console.log(`Finished batch for industry: ${industry}. Waiting for ${DELAY_BETWEEN_BATCHES_MS / 1000} seconds before next batch/industry.`);
       await wait(DELAY_BETWEEN_BATCHES_MS);
 
