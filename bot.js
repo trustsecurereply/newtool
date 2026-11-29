@@ -3181,7 +3181,8 @@ async function main(io) {
         let websitesScraped = 0;
         for await (const website of websiteGenerator) {
           websitesFound++;
-          if (leads.some(l => l.website === website)) continue;
+          const currentLeads = loadLeads(); // Reload fresh to avoid resurrecting deleted leads
+          if (currentLeads.some(l => l.website === website)) continue;
           const { emails, phoneNumbers, domain, companyName, scrapedPeople, sender } = await extractEmailsFromWebsite(website, browser);
           // A lead is valid if we found any emails (scraped or Apollo) or Apollo contacts
           if (emails.length > 0 || phoneNumbers.length > 0 || scrapedPeople.length > 0) {
@@ -3198,10 +3199,10 @@ async function main(io) {
               emailsSent: false,
               sentEmailLinks: [],
             };
-            leads.push(lead);
-            saveLeads(leads);
+            currentLeads.push(lead);
+            saveLeads(currentLeads);
             websitesScraped++;
-            console.log(`Saved new lead for ${website}. Total leads: ${leads.length}`);
+            console.log(`Saved new lead for ${website}. Total leads: ${currentLeads.length}`);
             io.emit('new-lead', lead);
           } else {
             console.log(`No emails found for ${website}.`);
