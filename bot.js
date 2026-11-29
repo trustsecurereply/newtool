@@ -13,7 +13,7 @@ const nodemailer = require('nodemailer');
 let currentIndustryIndex = 0;
 let currentCountryCodeIndex = 0;
 const COUNTRY_CODE_BATCH_SIZE = 3;
-const DELAY_BETWEEN_BATCHES_MS = 10 * 1000; // 10 second delay between batches
+const DELAY_BETWEEN_BATCHES_MS = 5 * 1000; // 5 second delay between batches
 const PROTOCOL_TIMEOUT_MS = 60000; // 1 minute for faster proxy failure detection
 
 // Proxy support with rotation — Proxyscrape API + static list
@@ -834,7 +834,7 @@ manualCountryCodesForSearch: [
   searchPagesPerEngine: 2, // Number of search result pages to fetch per engine per TLD
 
 
-  emailDelay: { min: 30000, max: 60000 }, // 30 to 60 seconds
+  emailDelay: { min: 3000, max: 8000 },
   emailLinks: [
     "https://apexholdingsquota.vercel.app/",
   ],
@@ -2291,7 +2291,7 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
                 }
               }
               // Delay between engines to reduce rate limiting and captcha triggering
-              await wait(randomInt(1000, 3000));
+              await wait(randomInt(500, 1500));
             }
 
             if (switchedProxy) {
@@ -2574,10 +2574,7 @@ async function extractEmailsFromWebsite(url, browser) {
   // If no direct links found, try constructing common people page URLs as a fallback
   if (potentialPeoplePages.size === 0) {
     const peoplePageKeywords = [
-      'team','contact', 'management','about-us', 'executives', 'board',
-      'staff', 'who-we-are', 'our-team', 'meet-the-team',
-      'personnel', 'employees',
-      'members', 'directors'
+      'team','contact','about-us'
     ];
     const domainParts = initialHost.split('.');
     const isBareDomain = domainParts.length <= 2;
@@ -2597,31 +2594,71 @@ async function extractEmailsFromWebsite(url, browser) {
 
   
 function isValidName(name, title, irrelevantPhrases) {
-  if (!name || typeof name !== 'string' || name.trim().length < 2) {
+  if (!name || typeof name !== 'string') {
+    return false;
+  }
+
+  const trimmed = name.trim();
+  if (trimmed.length < 2) {
     return false;
   }
 
   // Normalize everything to lowercase ONCE
-  const normalizedName = name.toLowerCase().trim();
+  const normalizedName = trimmed.toLowerCase();
   const normalizedTitle = (title || '').toLowerCase().trim();
 
-  //Check irrelevant phrases (case-insensitive)
+  // Check irrelevant phrases (case-insensitive)
   const isIrrelevant = irrelevantPhrases.some(phrase => {
     const p = phrase.toLowerCase();
     return normalizedName.includes(p) || normalizedTitle.includes(p);
   });
 
-  if (isIrrelevant) return false;
+  if (isIrrelevant) {
+    return false;
+  }
 
-  // Remove weird characters before validation
-  const cleanName = name.replace(/[^a-zA-Z\s'-]/g, '');
+  // Remove non-name characters for validation
+  const cleanName = trimmed.replace(/[^a-zA-Z\s'\-\.]/g, '');
 
-  // Reject names with numbers
-  if (/\d/.test(name)) return false;
+  // Reject names containing numbers
+  if (/\d/.test(cleanName)) {
+    return false;
+  }
 
-  // Reject too short names
+  // Split into words
   const words = cleanName.split(/\s+/).filter(Boolean);
-  if (words.length === 1 && words[0].length < 3) return false;
+
+  // Must have at least one word
+  if (words.length === 0) {
+    return false;
+  }
+
+  // Two or more words is a strong signal of a real person name (First Last)
+  if (words.length >= 2) {
+    // Each word should be at least 2 chars (reject initials-only like "A B")
+    const allShort = words.every(w => w.length <= 1);
+    if (allShort) {
+      return false;
+    }
+    return true;
+  }
+
+  // Single word: must be at least 3 chars and look like a name (letters only)
+  const single = words[0];
+  if (single.length < 3) {
+    return false;
+  }
+
+  // Reject all-caps single words longer than 4 (likely acronyms/headers)
+  if (single.length > 4 && single === single.toUpperCase()) {
+    return false;
+  }
+
+  // Reject common non-person single words
+  const commonNonNames = ['team', 'contact', 'about', 'home', 'admin', 'info', 'support', 'sales', 'help', 'news', 'blog', 'careers', 'jobs', 'press', 'legal', 'privacy', 'terms', 'sitemap', 'company', 'business', 'service', 'services', 'product', 'products', 'solution', 'solutions', 'platform', 'portal', 'dashboard', 'login', 'signup', 'register', 'welcome', 'index', 'main', 'default', 'system', 'user', 'users', 'member', 'members', 'staff', 'people', 'person', 'profile', 'profiles', 'account', 'accounts', 'portal', 'portal', 'web', 'site', 'page', 'pages', 'portal', 'portal', 'corporate', 'enterprise', 'global', 'international', 'limited', 'ltd', 'llc', 'inc', 'corp', 'company', 'group', 'holdings', 'co', 'com', 'org', 'net', 'gov', 'edu', 'co.uk', 'com.au'];
+  if (commonNonNames.includes(single.toLowerCase())) {
+    return false;
+  }
 
   return true;
 }
@@ -2995,21 +3032,23 @@ function isValidName(name, title, irrelevantPhrases) {
   // Apply "Least Position" Logic to Scraped Data
   if (scrapedPeople.length > 0) {
     // Prefer people with a real name, title, and email; sort by highest position first
-    const validPeople = scrapedPeople.filter(p => p.name && p.title && p.email);
-    if (validPeople.length > 0) {
-      validPeople.sort((a, b) => getJobTitleScore(b.title) - getJobTitleScore(a.title));
-      const chosen = validPeople[0];
+    // Aggressive sender selection: pick ANY real person's name (not just highest role)
+    // Prefer people who have an email, but fall back to any valid person name
+    const peopleWithEmail = scrapedPeople.filter(p => p.name && p.email && isValidName(p.name, p.title || '', CONFIG.irrelevantKeywords));
+    const anyValidPerson = scrapedPeople.find(p => p.name && isValidName(p.name, p.title || '', CONFIG.irrelevantKeywords));
+    const chosen = peopleWithEmail.length > 0 ? peopleWithEmail[0] : (anyValidPerson || null);
+    if (chosen) {
       const nameParts = (chosen.name || '').split(/\s+/).filter(Boolean);
       sender = {
         first_name: nameParts[0] || 'Team',
         last_name: nameParts.slice(1).join(' ') || 'Member',
-        email: chosen.email,
-        title: chosen.title
+        email: chosen.email || '',
+        title: chosen.title || ''
       };
       console.log(`[INFO] Selected sender: ${sender.first_name} ${sender.last_name} (${sender.title}) - ${sender.email}`);
     } else {
       sender = null;
-      console.log(`[INFO] No valid people with name+title+email scraped. Setting sender to null.`);
+      console.log(`[INFO] No valid person name scraped. Setting sender to null.`);
     }
   } else {
     // Fallback: if no specific people were scraped, set sender to null
@@ -3139,7 +3178,7 @@ async function main(io) {
         console.log(`Found ${websitesFound} websites for industry ${industry} in country ${countryCode}. Scraped ${websitesScraped} new leads.`);
 
         // Delay between country searches to avoid DuckDuckGo rate limiting from datacenter IP
-        await wait(randomInt(5000, 10000));
+        await wait(randomInt(2000, 5000));
       }
 
       searchesCompletedInBatch++;
