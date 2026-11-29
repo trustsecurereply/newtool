@@ -2700,7 +2700,7 @@ function isValidName(name, title, irrelevantPhrases) {
           const content = await pageInstance.content();
 
           // More aggressive approach: look for common HTML structures and patterns
-          const scrapedElements = await pageInstance.$$eval('div[class*="team-member"], div[class*="person-card"], div[class*="staff-profile"], section[class*="team"], section[class*="people"], div[class*="name"], div[class*="person"], div[class*="member"], div[class*="contact"], a[href*="mailto:"], h1, h2, h3, h4, h5, h6, p, li, span', (elements, irrelevantPhrases) => {
+          const scrapedElements = await pageInstance.$$eval('div[class*="team-member"], div[class*="person-card"], div[class*="staff-profile"], section[class*="team"], section[class*="people"], div[class*="name"], div[class*="person"], div[class*="member"], div[class*="contact"], a[href*="mailto:"], h1, h2, h3, h4, h5, h6, p, li, span, img[alt], img[title]', (elements, irrelevantPhrases) => {
             const results = [];
             const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
 
@@ -2849,6 +2849,30 @@ function isValidName(name, title, irrelevantPhrases) {
             };
 
             elements.forEach(el => {
+              // Handle image alt/title attributes (names in image holders)
+              if (el.tagName === 'IMG') {
+                const altText = (el.getAttribute('alt') || el.getAttribute('title') || '').trim();
+                if (altText && altText.length >= 2 && altText.length <= 60) {
+                  let email = '';
+                  // Try to find an email in the parent element or nearest link
+                  const parent = el.parentElement;
+                  if (parent) {
+                    const parentText = parent.innerText || '';
+                    const emailMatch = parentText.match(emailRegex);
+                    if (emailMatch) email = emailMatch[0];
+                    if (!email && parent.tagName === 'A') {
+                      const linkEmailMatch = (parent.getAttribute('href') || '').match(emailRegex);
+                      if (linkEmailMatch) email = linkEmailMatch[0];
+                    }
+                  }
+                  if (isValidNameInBrowser(altText, '', irrelevantPhrases)) {
+                    const { first_name, last_name } = parseFullName(altText);
+                    results.push({ name: altText, first_name, last_name, title: '', email });
+                  }
+                }
+                return;
+              }
+
               if (el.innerText && el.innerText.length > 5 && el.innerText.length < 500) {
                 const text = el.innerText.trim();
                 const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
@@ -2965,7 +2989,7 @@ function isValidName(name, title, irrelevantPhrases) {
           }, CONFIG.irrelevantPhrases);
 
           scrapedElements.forEach(person => {
-            if (person.name && person.email) {
+            if (person.name) {
               peopleFound.push(person);
             }
           });
@@ -3007,7 +3031,7 @@ function isValidName(name, title, irrelevantPhrases) {
           peopleOnPage.forEach(person => {
             if (scrapedPeople.length < CONFIG.maxPeopleToScrape) {
               scrapedPeople.push(person);
-              scrapedEmails.add(person.email);
+              if (person.email) scrapedEmails.add(person.email);
             }
           });
         })
