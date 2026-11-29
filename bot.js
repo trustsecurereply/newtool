@@ -1878,7 +1878,7 @@ async function findContactPage(page, websiteUrl) {
 // }
 
 // ---------- SCRAPING ----------
-async function getWebsitesByIndustry(industry, browser, countryCode = null, dialingCode = null) {
+async function* getWebsitesByIndustry(industry, browser, countryCode = null, dialingCode = null) {
   const allLinks = new Set();
   let tldsToSearch;
 
@@ -2306,7 +2306,7 @@ async function getWebsitesByIndustry(industry, browser, countryCode = null, dial
           }
         }
 
-        // If tldSuccess, process the collected links
+        // If tldSuccess, yield each filtered website immediately for scraping
         if (tldSuccess) {
         // Filter out excluded domains and useless sites from engine results
         const filteredLinks = allEngineLinks.filter(link => {
@@ -2364,14 +2364,19 @@ async function getWebsitesByIndustry(industry, browser, countryCode = null, dial
           }
         });
 
-        filteredLinks.forEach(link => allLinks.add(link));
+        for (const link of filteredLinks) {
+          if (!allLinks.has(link)) {
+            allLinks.add(link);
+            yield link;
+          }
+        }
       }
 
       // Delay between TLD searches to avoid rate limiting
       await wait(randomInt(500, 1500));
     }
 
-    return [...allLinks];
+    return;
   }
 
 // Search engines and useless sites to exclude from results
@@ -3115,7 +3120,7 @@ async function main(io) {
       console.log(`Loaded ${leads.length} existing leads.`);
 
       const industries = shuffledIndustries;
-      const countryCodesForSearch = CONFIG.manualCountryCodesForSearch;
+      const countryCodesForSearch = shuffleArray([...CONFIG.manualCountryCodesForSearch]);
 
       // Ensure indices are within bounds
       if (currentIndustryIndex >= industries.length) {
@@ -3150,14 +3155,12 @@ async function main(io) {
         if (!dialingCodeToUse && countryCode && CONFIG.countryDialingCodeMapping[countryCode]) {
           dialingCodeToUse = CONFIG.countryDialingCodeMapping[countryCode];
         }
-        const websites = await getWebsitesByIndustry(industry, browser, countryCode, dialingCodeToUse);
-        console.log(`Found ${websites.length} websites for industry ${industry} in country ${countryCode}.`);
-
-        // Immediately scrape emails from newly found websites — don't wait for batch to complete
-        const uniqueWebsites = [...new Set(websites)].filter(w => !leads.some(l => l.website === w));
-        console.log(`[INFO] Scraping ${uniqueWebsites.length} new websites for ${industry} in country ${countryCode}...`);
-
-        for (const website of uniqueWebsites) {
+        const websiteGenerator = getWebsitesByIndustry(industry, browser, countryCode, dialingCodeToUse);
+        let websitesFound = 0;
+        let websitesScraped = 0;
+        for await (const website of websiteGenerator) {
+          websitesFound++;
+          if (leads.some(l => l.website === website)) continue;
           const { emails, phoneNumbers, domain, companyName, scrapedPeople, sender } = await extractEmailsFromWebsite(website, browser);
           // A lead is valid if we found any emails (scraped or Apollo) or Apollo contacts
           if (emails.length > 0 || phoneNumbers.length > 0 || scrapedPeople.length > 0) {
@@ -3176,12 +3179,14 @@ async function main(io) {
             };
             leads.push(lead);
             saveLeads(leads);
+            websitesScraped++;
             console.log(`Saved new lead for ${website}. Total leads: ${leads.length}`);
             io.emit('new-lead', lead);
           } else {
             console.log(`No emails found for ${website}.`);
           }
         }
+        console.log(`Found ${websitesFound} websites for industry ${industry} in country ${countryCode}. Scraped ${websitesScraped} new leads.`);
 
         // Delay between country searches to avoid DuckDuckGo rate limiting from datacenter IP
         await wait(randomInt(5000, 10000));

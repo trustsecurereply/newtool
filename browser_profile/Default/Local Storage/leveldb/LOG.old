@@ -1,3 +1,6 @@
-2026/11/29-07:50:34.847 566c Reusing MANIFEST C:\Users\PC\Desktop\webscraperapollo\browser_profile\Default\Local Storage\leveldb/MANIFEST-000001
-2026/11/29-07:50:34.847 566c Recovering log #4
-2026/11/29-07:50:34.854 566c Reusing old log C:\Users\PC\Desktop\webscraperapollo\browser_profile\Default\Local Storage\leveldb/000004.log 
+2026/11/29-07:57:45.562 cb0 Reusing MANIFEST C:\Users\PC\Desktop\webscraperapollo\browser_profile\Default\Local Storage\leveldb/MANIFEST-000001
+2026/11/29-07:57:45.562 cb0 Recovering log #4
+2026/11/29-07:57:45.564 cb0 Reusing old log C:\Users\PC\Desktop\webscraperapollo\browser_profile\Default\Local Storage\leveldb/000004.log 
+2026/11/29-07:59:12.303 cb0 Level-0 table #7: started
+2026/11/29-07:59:12.319 cb0 Level-0 table #7: 34138 bytes OK
+2026/11/29-07:59:12.323 cb0 Delete type=0 #4
