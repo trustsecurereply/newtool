@@ -14,7 +14,7 @@ let currentIndustryIndex = 0;
 let currentCountryCodeIndex = 0;
 const COUNTRY_CODE_BATCH_SIZE = 3;
 const DELAY_BETWEEN_BATCHES_MS = 5 * 1000; // 5 second delay between batches
-const PROTOCOL_TIMEOUT_MS = 60000; // 1 minute for faster proxy failure detection
+const PROTOCOL_TIMEOUT_MS = 120000; // 2 minutes for slow government/corporate sites
 
 // Proxy support with rotation — Proxyscrape API + static list
 const PROXY_API_KEY = process.env.PROXY_API_KEY || 'HVIsHemQvnWDqumZo9707iGXo0VpmypJaj4S51RiLUHMBtuYS1cpGcHQFSgTrshR';
