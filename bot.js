@@ -13,7 +13,7 @@ const nodemailer = require('nodemailer');
 let currentIndustryIndex = 0;
 let currentCountryCodeIndex = 0;
 const COUNTRY_CODE_BATCH_SIZE = 3;
-const DELAY_BETWEEN_BATCHES_MS = 60 * 1000; // 1 minute delay between batches
+const DELAY_BETWEEN_BATCHES_MS = 10 * 1000; // 10 second delay between batches
 const PROTOCOL_TIMEOUT_MS = 60000; // 1 minute for faster proxy failure detection
 
 // Proxy support with rotation — Proxyscrape API + static list
@@ -827,11 +827,11 @@ manualCountryCodesForSearch: [
   ],
   
   googleResultsPerSearch: 500,
-  maxPagesToVisit: 500,
-  maxEmailsPerDomain: 500, // Maximum number of unique emails to collect per domain
-  maxPeopleToScrape: 60, // Maximum number of people (names, titles, emails) to scrape per website
-  peoplePageConcurrency: 2, // Number of people pages to scrape concurrently (reduced for container environments)
-  searchPagesPerEngine: 5, // Number of search result pages to fetch per engine per TLD
+  maxPagesToVisit: 5,
+  maxEmailsPerDomain: 50, // Maximum number of unique emails to collect per domain
+  maxPeopleToScrape: 10, // Maximum number of people (names, titles, emails) to scrape per website
+  peoplePageConcurrency: 1, // Number of people pages to scrape concurrently (reduced for container environments)
+  searchPagesPerEngine: 2, // Number of search result pages to fetch per engine per TLD
 
 
   emailDelay: { min: 30000, max: 60000 }, // 30 to 60 seconds
@@ -2139,7 +2139,7 @@ async function getWebsitesByIndustry(industry, browser, countryCode = null, dial
                     // Stealth injection may fail if page/session is already closed
                   }
                   // Small delay to let stealth plugin finish script injection
-                  await wait(500);
+                  await wait(100);
                   if (engPage.isClosed()) continue;
 
                   const randomUA = getRandomUserAgent();
@@ -2224,7 +2224,7 @@ async function getWebsitesByIndustry(industry, browser, countryCode = null, dial
                   }
                 }
                 if (switchProxy) break;
-                await wait(randomInt(2000, 5000));
+                await wait(randomInt(500, 1500));
               }
               if (switchProxy) {
                 switchedProxy = true;
@@ -2234,7 +2234,7 @@ async function getWebsitesByIndustry(industry, browser, countryCode = null, dial
                 allEngineLinks.push(...engineLinks);
               }
               // Delay between engines to reduce rate limiting and captcha triggering
-              await wait(randomInt(3000, 8000));
+              await wait(randomInt(1000, 3000));
             }
 
             if (switchedProxy) {
@@ -2368,7 +2368,7 @@ async function getWebsitesByIndustry(industry, browser, countryCode = null, dial
       }
 
       // Delay between TLD searches to avoid rate limiting
-      await wait(randomInt(2000, 5000));
+      await wait(randomInt(500, 1500));
     }
 
     return [...allLinks];
@@ -2497,9 +2497,9 @@ async function extractEmailsFromWebsite(url, browser) {
 
 
       let success = false;
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 3; i++) {
         try {
-          await page.goto(currentUrl, { waitUntil: 'networkidle2', timeout: 60000 });
+          await page.goto(currentUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
           const content = await page.content();
           const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi;
           const foundEmails = content.match(emailRegex) || [];
