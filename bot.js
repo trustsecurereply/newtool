@@ -1805,7 +1805,11 @@ function loadLeads() {
 }
 
 function saveLeads(leads) {
-  fs.writeFileSync(CONFIG.dataFile, JSON.stringify(leads, null, 2));
+  try {
+    fs.writeFileSync(CONFIG.dataFile, JSON.stringify(leads, null, 2));
+  } catch (error) {
+    console.error('Error saving leads.json (file may be locked/open in another program):', error.message);
+  }
 }
 
 const SENT_EMAILS_FILE = path.join(__dirname, 'sent_emails.json');
@@ -1819,7 +1823,11 @@ function loadSentEmails() {
 }
 
 function saveSentEmails(sentEmails) {
-  fs.writeFileSync(SENT_EMAILS_FILE, JSON.stringify(Array.from(sentEmails), null, 2));
+  try {
+    fs.writeFileSync(SENT_EMAILS_FILE, JSON.stringify(Array.from(sentEmails), null, 2));
+  } catch (error) {
+    console.error('Error saving sent_emails.json (file may be locked/open in another program):', error.message);
+  }
 }
 
 async function findPeoplePage(page, websiteUrl) {
