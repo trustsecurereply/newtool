@@ -276,8 +276,6 @@ function getLaunchArgs(proxy = null) {
     '--no-sandbox',
     '--disable-setuid-sandbox',
     '--disable-dev-shm-usage',
-    '--single-process',
-    '--no-zygote',
     '--disable-accelerated-2d-canvas',
     '--disable-gpu',
     '--ignore-certificate-errors',
