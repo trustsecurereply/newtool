@@ -2769,10 +2769,15 @@ function isValidName(name, title, irrelevantPhrases) {
               waitUntil: 'domcontentloaded',
               timeout: PROTOCOL_TIMEOUT_MS
             });
-          } catch (err) {
+          } catch (gotoErr) {
             console.log(`Skipping slow page: ${pageUrl}, continuing anyway...`);
-            return [];
+            if (attempt === maxRetries) {
+              return [];
+            }
+            await new Promise(resolve => setTimeout(resolve, Math.pow(2, attempt) * 1000));
+            continue;
           }
+
           const content = await pageInstance.content();
 
           // More aggressive approach: look for common HTML structures and patterns
@@ -2782,13 +2787,22 @@ function isValidName(name, title, irrelevantPhrases) {
 
             // Define isValidNameInBrowser locally for the browser context
             const isValidNameInBrowser = (name, title, irrelevantPhrases) => {
-              if (!name || typeof name !== 'string' || name.trim().length < 3) { // Increased minimum length to 3
+              if (!name || typeof name !== 'string') {
                 return false;
               }
 
-              const lowerName = name.toLowerCase().trim();
+              const trimmed = name.trim();
+              if (trimmed.length < 2 || trimmed.length > 50) {
+                return false;
+              }
+
+              const lowerName = trimmed.toLowerCase();
               const lowerTitle = (title || '').toLowerCase().trim();
-              const words = name.split(/\s+/).filter(Boolean);
+              const words = trimmed.split(/\s+/).filter(Boolean);
+
+              if (words.length === 0) {
+                return false;
+              }
 
               // Consolidate all irrelevant terms
               const commonTitles = [
@@ -2821,75 +2835,86 @@ function isValidName(name, title, irrelevantPhrases) {
               ];
               const allIrrelevantTerms = new Set([...irrelevantPhrases.map(p => p.toLowerCase()), ...commonTitles]);
 
-              // Check against all irrelevant terms
-              if (Array.from(allIrrelevantTerms).some(phrase => lowerName.includes(phrase) || lowerTitle.includes(phrase))) {
+              // Reject if the whole name is an irrelevant term
+              if (allIrrelevantTerms.has(lowerName)) {
                 return false;
               }
 
-              // Exclude names that are all uppercase and short (likely acronyms or company names)
-              if (name === name.toUpperCase() && name.length <= 5 && words.length === 1) {
+              // Reject names containing numbers
+              if (/\d/.test(trimmed)) {
                 return false;
               }
 
-              // Refined single-word validation:
-              // If it's a single word, it should be a proper noun (starts with capital, rest lowercase)
-              // and not be in the irrelevant terms list.
-              if (words.length === 1) {
-                const singleWord = words[0];
-                if (!/^[A-Z][a-z]+$/.test(singleWord) || allIrrelevantTerms.has(singleWord.toLowerCase())) {
-                  return false;
-                }
+              // Reject names that look like URLs, file paths, or email addresses
+              if (trimmed.includes('.') && !/['\-\s]/.test(trimmed)) {
+                return false;
               }
-
-              // Check for presence of numbers or too many special characters in the name
-              // Allow apostrophes and hyphens, but limit other special characters
-              if (/\d/.test(name) || (name.match(/[^a-zA-Z\s'-]/g) || []).length > 1) {
+              if (trimmed.includes('http') || trimmed.includes('www') || trimmed.includes('@')) {
                 return false;
               }
 
-              // Exclude very short names that are likely not full names (e.g., "Dr", "Mr", "CEO")
-              if (words.length === 1 && name.length <= 3) {
-                  return false;
+              // Reject all-caps words longer than 3 chars (likely acronyms/headers)
+              const singleWord = words[0];
+              if (words.length === 1 && singleWord.length > 3 && singleWord === singleWord.toUpperCase()) {
+                return false;
               }
 
-              // Ensure names have at least two distinct parts (first and last name) unless it's a known single name
-              // This helps filter out single words that might be company names or generic terms
-              // Relaxed this slightly to allow for valid single names that pass other checks
-              if (words.length < 2 && name.length > 3 && !/^[A-Z][a-z]+$/.test(name)) {
-                  return false;
+              // Reject very short single words (1-2 chars) unless with title context
+              if (words.length === 1 && singleWord.length < 3 && !lowerTitle) {
+                return false;
               }
 
-              // Check for names that are too long (unlikely to be a single person's name)
-              if (name.length > 30) { // Reduced max length to 30
-                  return false;
-              }
-
-              // Exclude names that are just a sequence of capital letters (e.g., "ABC Company")
-              if (name === name.toUpperCase() && name.length > 1 && words.length === 1) {
-                  return false;
-              }
-
-              // New check: Names should typically start with a capital letter
-              if (words.length > 0 && !/^[A-Z]/.test(words[0])) {
-                  return false;
-              }
-
-              // New check: Avoid names that are just initials unless they are part of a longer name (e.g., "J D" is okay, but "J" is not)
-              if (words.every(word => word.length === 1 && /^[A-Z]$/.test(word)) && words.length < 2) {
-                  return false;
-              }
-
-              // New check: Filter out names with too many words (e.g., more than 6)
-              if (words.length > 6) { // Reduced max words to 6
-                  return false;
-              }
-
-              // NEW: Check if all words (except possibly very short ones like 'de', 'van') start with a capital letter
-              // This helps filter out phrases like "our sales team" or "contact us for support"
+              // Check each word - reject words that are clearly not name-like
               for (const word of words) {
-                if (word.length > 2 && !/^[A-Z]/.test(word)) { // Allow short words like 'de' or 'van' to be lowercase
+                const w = word.toLowerCase();
+                if (allIrrelevantTerms.has(w)) {
                   return false;
                 }
+                // Reject words with too many special characters
+                const alphaOnly = word.replace(/[^a-zA-Z'\-\.]/g, '');
+                if (alphaOnly.length === 0) {
+                  return false;
+                }
+                // Reject single-character words unless part of multi-word name
+                if (word.length === 1 && words.length === 1) {
+                  return false;
+                }
+              }
+
+              // Positive signals: title context, email context, proper capitalization
+              let score = 0;
+
+              // Two or more alphabetic words = strong real-person signal (First Last)
+              if (words.length >= 2) {
+                const alphaWords = words.filter(w => /^[a-zA-Z'\-\.]+$/.test(w));
+                if (alphaWords.length >= 2) {
+                  score += 3;
+                }
+              }
+
+              // Single word that looks like a proper name (3+ letters, alphabetic)
+              if (words.length === 1 && /^[a-zA-Z'\-\.]{3,}$/.test(words[0])) {
+                score += 1;
+              }
+
+              // Starts with capital letter = more likely a real name
+              if (/^[A-Z]/.test(words[0])) {
+                score += 1;
+              }
+
+              // All words start with capital = very likely a real name
+              if (words.every(w => /^[A-Z]/.test(w))) {
+                score += 2;
+              }
+
+              // Title context present = strong signal this is a person
+              if (lowerTitle && lowerTitle.length > 0 && !allIrrelevantTerms.has(lowerTitle)) {
+                score += 3;
+              }
+
+              // Reject if score is 0 and it's a single lowercase word (likely random text)
+              if (score === 0 && words.length === 1 && !/^[A-Z]/.test(words[0])) {
+                return false;
               }
 
               return true;
@@ -2924,126 +2949,142 @@ function isValidName(name, title, irrelevantPhrases) {
               return { first_name: firstName, last_name: lastName };
             };
 
+            // PASS 1: Collect all elements that look like they contain person names
+            const nameCandidates = [];
+            const emailElements = [];
+
             elements.forEach(el => {
-              // Handle image alt/title attributes (names in image holders)
-              if (el.tagName === 'IMG') {
-                const altText = (el.getAttribute('alt') || el.getAttribute('title') || '').trim();
-                if (altText && altText.length >= 2 && altText.length <= 60) {
-                  let email = '';
-                  // Try to find an email in the parent element or nearest link
-                  const parent = el.parentElement;
-                  if (parent) {
-                    const parentText = parent.innerText || '';
-                    const emailMatch = parentText.match(emailRegex);
-                    if (emailMatch) email = emailMatch[0];
-                    if (!email && parent.tagName === 'A') {
-                      const linkEmailMatch = (parent.getAttribute('href') || '').match(emailRegex);
-                      if (linkEmailMatch) email = linkEmailMatch[0];
-                    }
+              const tag = el.tagName;
+              const innerText = el.innerText || '';
+              const trimmedText = innerText.trim();
+
+                // Collect email-bearing elements
+                if (emailRegex.test(trimmedText) || (tag === 'A' && el.href && el.href.startsWith('mailto:'))) {
+                  emailElements.push({ el, text: trimmedText, href: el.href || '' });
+                }
+
+                // Collect potential name elements: headings, img alts, and text elements with name-like content
+                if (tag.match(/^h[1-6]$/) || tag === 'IMG' || tag === 'STRONG' || tag === 'B' || tag === 'TITLE') {
+                  let candidateText = trimmedText;
+                  if (tag === 'IMG') {
+                    candidateText = (el.getAttribute('alt') || el.getAttribute('title') || trimmedText).trim();
                   }
-                  if (isValidNameInBrowser(altText, '', irrelevantPhrases)) {
-                    const { first_name, last_name } = parseFullName(altText);
-                    results.push({ name: altText, first_name, last_name, title: '', email });
+                  if (candidateText && candidateText.length >= 2 && candidateText.length <= 60) {
+                    nameCandidates.push({ text: candidateText, el, source: tag });
                   }
                 }
-                return;
-              }
 
-              if (el.innerText && el.innerText.length > 5 && el.innerText.length < 500) {
-                const text = el.innerText.trim();
-                const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
+                // Also collect div/span/li/p elements that might contain just a name (short text)
+                if (['DIV', 'SPAN', 'LI', 'P', 'TD', 'TH'].includes(tag) && trimmedText.length >= 2 && trimmedText.length <= 40) {
+                  // Only if it looks like a name (mostly alphabetic, starts with capital)
+                  if (/^[A-Z][a-zA-Z\s.'\-]+$/.test(trimmedText) || /^[a-zA-Z]+$/.test(trimmedText.split(' ')[0])) {
+                    nameCandidates.push({ text: trimmedText, el, source: tag });
+                  }
+                }
+              });
 
-                let name = '';
-                let title = '';
-                let email = '';
+              // PASS 2: For each email, find the nearest name by checking parent and siblings
+              emailElements.forEach(({ el, text, href }) => {
+                let extractedEmail = '';
+                let extractedName = '';
+                let extractedTitle = '';
 
-                // Find email in the text
+                // Extract email
                 const emailMatch = text.match(emailRegex);
                 if (emailMatch) {
-                  email = emailMatch[0];
+                  extractedEmail = emailMatch[0];
+                } else if (href && href.startsWith('mailto:')) {
+                  const m = href.match(/mailto:([^?&]+)/);
+                  if (m) extractedEmail = m[1];
+                }
 
-                  // Try different patterns to extract name and title
-                  // Prioritize mailto links
-                  if (el.tagName === 'A' && el.href.startsWith('mailto:')) {
-                    name = el.innerText.replace(emailRegex, '').replace(/[<>\(\)\-]/g, '').trim();
-                    if (!name) {
-                      const mailtoNameMatch = el.href.match(/mailto:([^?]+)/);
-                      if (mailtoNameMatch && mailtoNameMatch[1]) {
-                        name = mailtoNameMatch[1].split('@')[0].replace(/[\._]/g, ' ').trim();
+                if (!extractedEmail) return;
+
+                // Try to find name in the same element text (minus email)
+                let sameElText = text.replace(emailRegex, '').replace(/[<>\(\)\-]/g, '').trim();
+                if (sameElText && sameElText.length <= 60 && isValidNameInBrowser(sameElText, '', irrelevantPhrases)) {
+                  extractedName = sameElText;
+                }
+
+                // If no name in same element, look at parent element text
+                if (!extractedName && el.parentElement) {
+                  const parentText = el.parentElement.innerText || '';
+                  const parentLines = parentText.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+                  // Check each line for a name near the email
+                  for (const line of parentLines) {
+                    const cleanLine = line.replace(emailRegex, '').replace(/[<>\(\)\-]/g, '').trim();
+                    if (cleanLine && cleanLine.length >= 2 && cleanLine.length <= 60 && cleanLine !== extractedEmail) {
+                      if (isValidNameInBrowser(cleanLine, '', irrelevantPhrases)) {
+                        extractedName = cleanLine;
+                        break;
                       }
                     }
                   }
-
-                  if (!name && lines.length >= 2) {
-                    const line1 = lines[0];
-                    const line2 = lines[1];
-
-                    const nameLikeRegex = /^[A-Z][a-zA-Z\s.'-]+$/;
-                    const titleLikeRegex = /^(Manager|Director|Engineer|Specialist|Lead|Head|Officer|VP|President|Founder|CEO|CTO|CFO|CMO|CIO|COO|HR|Sales|Marketing|Software|Data|Product|Project|Business|Senior|Junior|Associate|Analyst|Consultant|Developer|Designer|Architect|Scientist|Research|Operations|Customer|Support|Client|Account|Finance|Legal|Admin|Executive|Assistant|Coordinator|Specialist|Representative|Recruiter|Talent|People|Office|Facilities|Event|Public Relations|Social Media|Content|Writer|Photographer|Videographer|Graphic|Web|Investment|Portfolio|Wealth|Financial|Insurance|Real Estate|Broker|Trader|Underwriter|Claims|Actuary|Co-founder|Chief of Staff|General Manager|Program Manager|Regional Director|Area Director|Country Director|Global Director|Section Head|Group Leader|Team Leader|Supervisor|Foreman|Student|Volunteer)\b/i;
-
-                    if (nameLikeRegex.test(line1) && titleLikeRegex.test(line2)) {
-                      name = line1;
-                      title = line2;
-                    } else if (nameLikeRegex.test(line2) && titleLikeRegex.test(line1)) {
-                      name = line2;
-                      title = line1;
-                    } else if (!emailRegex.test(line1) && line1.length > 3 && line1.split(' ').length <= 4) {
-                      name = line1;
-                      if (!emailRegex.test(line2) && line2.length > 3 && line2.split(' ').length <= 5) {
-                         title = line2;
-                      }
+                  // Also check parent element's previous sibling for a heading/name
+                  if (!extractedName && el.parentElement.previousElementSibling) {
+                    const sibText = (el.parentElement.previousElementSibling.innerText || '').trim();
+                    if (sibText && sibText.length <= 60 && isValidNameInBrowser(sibText, '', irrelevantPhrases)) {
+                      extractedName = sibText;
                     }
-                  }
-
-                  if (!name && lines.length === 1) {
-                    name = lines[0].replace(emailRegex, '').replace(/[<>\(\)\-]/g, '').trim();
-                  }
-
-                  // Fallback: try to extract name from email if not found yet
-                  if (!name && email) {
-                    const emailUser = email.split('@')[0];
-                    const emailParts = emailUser.split(/[\._-]/); // Split by '.', '_', or '-'
-                    if (emailParts.length >= 2) {
-                      name = emailParts.map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
-                    } else if (emailParts.length === 1) {
-                      name = emailParts[0].replace(/[\d]/g, '').trim(); // Remove numbers
-                      if (name.length > 1 && name.length < 20) {
-                         name = name.charAt(0).toUpperCase() + name.slice(1);
-                      } else {
-                         name = '';
-                      }
-                    }
-                  }
-
-                  // Clean up name and title
-                  if (name) name = name.replace(/[^a-zA-Z\s.'-]+/g, '').trim();
-                  if (title) title = title.replace(/[^a-zA-Z\s.'-]+/g, '').trim();
-
-                  // Additional patterns for name-email combinations
-                  const patterns = [
-                    /([A-Za-z\s]+)\s*<[^>]*>/g, // Name <...>
-                    /\([^)]+\)\s*([A-Za-z\s]+)/g, // (...) Name
-                    /([A-Za-z\s]+)\s*-\s*[^@]+@/g, // Name - ...@
-                  ];
-                  patterns.forEach(pattern => {
-                    const match = text.match(pattern);
-                    if (match) {
-                      const extracted = match[0].replace(emailRegex, '').replace(/[<>\(\)\-]/g, '').trim();
-                      if (extracted && !name) name = extracted;
-                    }
-                  });
-
-                  // Validate and add
-                  if (isValidNameInBrowser(name, title, irrelevantPhrases)) {
-                    const { first_name, last_name } = parseFullName(name);
-                    results.push({ name, first_name, last_name, title, email });
                   }
                 }
-              }
-            });
 
-            // Additional global search for specific patterns across the page
-            const bodyText = document.body.innerText;
+                // If still no name, try name candidates from headings/imgs on the page (proximity match)
+                if (!extractedName && nameCandidates.length > 0) {
+                  // Prefer name candidates that appear before this element in DOM order
+                  for (const cand of nameCandidates) {
+                    if (cand.text !== extractedEmail && cand.text.length <= 60) {
+                      // Simple heuristic: use the first valid name candidate
+                      if (isValidNameInBrowser(cand.text, '', irrelevantPhrases)) {
+                        extractedName = cand.text;
+                        break;
+                      }
+                    }
+                  }
+                }
+
+                // Fallback: extract name from email address
+                if (!extractedName) {
+                  const emailUser = extractedEmail.split('@')[0];
+                  const emailParts = emailUser.split(/[\._-]/);
+                  if (emailParts.length >= 2) {
+                    extractedName = emailParts.map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
+                  } else if (emailParts.length === 1) {
+                    let n = emailParts[0].replace(/[\d]/g, '').trim();
+                    if (n.length > 1 && n.length < 20) {
+                      extractedName = n.charAt(0).toUpperCase() + n.slice(1);
+                    }
+                  }
+                }
+
+                // Clean up name
+                if (extractedName) {
+                  extractedName = extractedName.replace(/[^a-zA-Z\s.'\-]+/g, '').trim();
+                }
+
+                // Validate and add
+                if (extractedName && isValidNameInBrowser(extractedName, extractedTitle, irrelevantPhrases)) {
+                  const { first_name, last_name } = parseFullName(extractedName);
+                  results.push({ name: extractedName, first_name, last_name, title: extractedTitle, email: extractedEmail });
+                }
+              });
+
+              // PASS 3: Also add standalone name candidates (from headings/imgs) even without email
+              nameCandidates.forEach(cand => {
+                if (cand.text && cand.text.length >= 2 && cand.text.length <= 60) {
+                  if (isValidNameInBrowser(cand.text, '', irrelevantPhrases)) {
+                    // Avoid duplicates
+                    const alreadyExists = results.some(r => r.name.toLowerCase() === cand.text.toLowerCase());
+                    if (!alreadyExists) {
+                      const { first_name, last_name } = parseFullName(cand.text);
+                      results.push({ name: cand.text, first_name, last_name, title: '', email: '' });
+                    }
+                  }
+                }
+              });
+
+              // Additional global search for specific patterns across the page
+              const bodyText = document.body.innerText;
             const globalPatterns = [
               /([A-Za-z\s]+)\s*<([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})>/g, // Name <email>
               /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\s*\(([^)]+)\)/g, // email (name)
@@ -3070,7 +3111,7 @@ function isValidName(name, title, irrelevantPhrases) {
             }
           });
           return peopleFound; // Success, return the results
-        } catch (error) {
+      } catch (error) {
           console.error(`Error scraping people from ${pageUrl} (attempt ${attempt}/${maxRetries}):`, error.message);
           if (attempt === maxRetries) {
             return []; // Return empty array after all retries
