@@ -861,7 +861,7 @@ manualCountryCodesForSearch: [
   maxEmailsPerDomain: 500, // Maximum number of unique emails to collect per domain
   maxPeopleToScrape: 100, // Maximum number of people (names, titles, emails) to scrape per website
   peoplePageConcurrency: 5, // Number of people pages to scrape concurrently
-  searchPagesPerEngine: 10, // Number of search result pages to fetch per engine per TLD
+  searchPagesPerEngine: 30, // Number of search result pages to fetch per engine per TLD
 
 
   emailDelay: { min: 3000, max: 8000 },
