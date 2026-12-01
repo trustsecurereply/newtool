@@ -2767,7 +2767,7 @@ function isValidName(name, title, irrelevantPhrases) {
           try {
             await pageInstance.goto(pageUrl, {
               waitUntil: 'domcontentloaded',
-              timeout: 60000
+              timeout: PROTOCOL_TIMEOUT_MS
             });
           } catch (err) {
             console.log(`Skipping slow page: ${pageUrl}, continuing anyway...`);
