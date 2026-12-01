@@ -857,11 +857,11 @@ manualCountryCodesForSearch: [
   ],
   
   googleResultsPerSearch: 500,
-  maxPagesToVisit: 5,
-  maxEmailsPerDomain: 50, // Maximum number of unique emails to collect per domain
-  maxPeopleToScrape: 10, // Maximum number of people (names, titles, emails) to scrape per website
-  peoplePageConcurrency: 1, // Number of people pages to scrape concurrently (reduced for container environments)
-  searchPagesPerEngine: 2, // Number of search result pages to fetch per engine per TLD
+  maxPagesToVisit: 1000,
+  maxEmailsPerDomain: 500, // Maximum number of unique emails to collect per domain
+  maxPeopleToScrape: 100, // Maximum number of people (names, titles, emails) to scrape per website
+  peoplePageConcurrency: 5, // Number of people pages to scrape concurrently
+  searchPagesPerEngine: 10, // Number of search result pages to fetch per engine per TLD
 
 
   emailDelay: { min: 3000, max: 8000 },
