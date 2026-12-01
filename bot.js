@@ -11,8 +11,6 @@ const nodemailer = require('nodemailer');
 
 // Global state for staggered search
 let currentIndustryIndex = 0;
-let currentCountryCodeIndex = 0;
-const COUNTRY_CODE_BATCH_SIZE = 3;
 const DELAY_BETWEEN_BATCHES_MS = 5 * 1000; // 5 second delay between batches
 const PROTOCOL_TIMEOUT_MS = 120000; // 2 minutes for slow government/corporate sites
 
@@ -857,9 +855,20 @@ manualCountryCodesForSearch: [
     '.pt', '.pw', '.py', '.qa', '.ro', '.rs', '.ru', '.rw', '.sa', '.sb',
     '.sc', '.sd', '.se', '.sg', '.si', '.sk', '.sl', '.sm', '.sn', '.so',
     '.sr', '.st', '.sv', '.sy', '.sz', '.td', '.tg', '.th', '.tj', '.tl',
-    '.tm', '.tn', '.to', '.tr', 'tt', '.tv', '.tz', '.ua', '.ug', '.us',
+    '.tm', '.tn', '.to', '.tr', '.tt', '.tv', '.tz', '.ua', '.ug', '.us',
     '.uy', '.uz', '.va', '.vc', '.ve', '.vn', '.vu', '.ws', '.ye', '.za',
-    '.zm', '.zw'
+    '.zm', '.zw',
+    // Additional ccTLDs
+    '.ac', '.ax', '.bl', '.bq', '.cw', '.gf', '.gp', '.ic', '.im', '.je',
+    '.mf', '.pm', '.pr', '.re', '.sh', '.sx', '.tf', '.tk', '.vg', '.vi',
+    '.wf', '.yt',
+    // Popular gTLDs
+    '.app', '.dev', '.online', '.shop', '.site', '.xyz', '.tech', '.store',
+    '.blog', '.news', '.media', '.design', '.art', '.club', '.party',
+    '.business', '.company', '.digital', '.direct', '.express', '.factory',
+    '.finance', '.fund', '.global', '.group', '.limited', '.ltd', '.network',
+    '.solutions', '.systems', '.team', '.today', '.agency', '.services',
+    '.consulting', '.enterprises', '.industries', '.international', '.world'
   ],
   countryCodes: {
     'US': 'United States', 'CA': 'Canada', 'GB': 'United Kingdom', 'AU': 'Australia', 'DE': 'Germany',
@@ -1886,15 +1895,8 @@ async function findContactPage(page, websiteUrl) {
 // ---------- SCRAPING ----------
 async function* getWebsitesByIndustry(industry, browser, countryCode = null, dialingCode = null) {
   const allLinks = new Set();
-  let tldsToSearch;
-
-  if (countryCode && CONFIG.countryTldMapping[countryCode]) {
-    tldsToSearch = shuffleArray([...CONFIG.countryTldMapping[countryCode]]).slice(0, 50);
-    console.log(`Searching TLDs for ${countryCode}: ${tldsToSearch.join(', ')}`);
-  } else {
-    tldsToSearch = shuffleArray([...CONFIG.searchTlds]).slice(0, 50);
-    console.log(`Searching global TLDs: ${tldsToSearch.join(', ')}`);
-  }
+  let tldsToSearch = shuffleArray([...CONFIG.searchTlds]);
+  console.log(`Searching all ${tldsToSearch.length} TLDs for industry: ${industry}`);
 
     for (const tld of tldsToSearch) {
     // Search engines list (defined once per TLD, reused across proxy attempts)
@@ -3164,15 +3166,12 @@ async function main(io) {
   // setInterval(emailQueueProcessor, 300000); // Then every 5 minutes
   // console.log('[INFO] Email queue processor started, running every 5 minutes.');
 
-  let searchesCompletedInBatch = 0; // Initialize counter for searches
-
   while (true) {
     try {
       const leads = loadLeads();
       console.log(`Loaded ${leads.length} existing leads.`);
 
       const industries = shuffledIndustries;
-      const countryCodesForSearch = shuffleArray([...CONFIG.manualCountryCodesForSearch]);
 
       // Ensure indices are within bounds
       if (currentIndustryIndex >= industries.length) {
@@ -3182,106 +3181,48 @@ async function main(io) {
       const industry = industries[currentIndustryIndex];
       console.log(`\nSearching websites for industry: ${industry}`);
 
-      const processedCountryCodes = [];
-      for (let i = 0; i < COUNTRY_CODE_BATCH_SIZE; i++) {
-        if (currentCountryCodeIndex >= countryCodesForSearch.length) {
-          currentCountryCodeIndex = 0; // Reset country codes for the next industry cycle
-          break; // Exit batching if all country codes are processed for this industry cycle
+      const websiteGenerator = getWebsitesByIndustry(industry, browser, null, null);
+      let websitesFound = 0;
+      let websitesScraped = 0;
+      for await (const website of websiteGenerator) {
+        websitesFound++;
+        const currentLeads = loadLeads(); // Reload fresh to avoid resurrecting deleted leads
+        if (currentLeads.some(l => l.website === website)) continue;
+        const { emails, phoneNumbers, domain, companyName, scrapedPeople, sender } = await extractEmailsFromWebsite(website, browser);
+        // A lead is valid if we found any emails (scraped or Apollo) or Apollo contacts
+        if (emails.length > 0 || phoneNumbers.length > 0 || scrapedPeople.length > 0) {
+          const lead = {
+            website,
+            domain,
+            companyName,
+            emails,
+            phoneNumbers,
+            scrapedPeople,
+            sender,
+            industry,
+            timestamp: new Date().toISOString(),
+            emailsSent: false,
+            sentEmailLinks: [],
+          };
+          currentLeads.push(lead);
+          saveLeads(currentLeads);
+          websitesScraped++;
+          console.log(`Saved new lead for ${website}. Total leads: ${currentLeads.length}`);
+          io.emit('new-lead', lead);
+        } else {
+          console.log(`No emails found for ${website}.`);
         }
-        processedCountryCodes.push(countryCodesForSearch[currentCountryCodeIndex]);
-        currentCountryCodeIndex++;
       }
+      console.log(`Found ${websitesFound} websites for industry ${industry}. Scraped ${websitesScraped} new leads.`);
 
-      if (processedCountryCodes.length === 0) {
-        // If no country codes were processed in this batch, move to the next industry
-        currentIndustryIndex++;
-        console.log(`No country codes processed in this batch for industry ${industry}. Moving to next industry.`);
-        await wait(DELAY_BETWEEN_BATCHES_MS); // Wait before moving to the next industry
-        continue;
-      }
+      // Process emails after each industry
+      await emailQueueProcessor();
 
-      for (const countryCode of processedCountryCodes) {
-        console.log(`[INFO] Searching for industry: ${industry} in country: ${countryCode || 'Global'}`);
-
-        let dialingCodeToUse = CONFIG.defaultDialingCode;
-        if (!dialingCodeToUse && countryCode && CONFIG.countryDialingCodeMapping[countryCode]) {
-          dialingCodeToUse = CONFIG.countryDialingCodeMapping[countryCode];
-        }
-        const websiteGenerator = getWebsitesByIndustry(industry, browser, countryCode, dialingCodeToUse);
-        let websitesFound = 0;
-        let websitesScraped = 0;
-        for await (const website of websiteGenerator) {
-          websitesFound++;
-          const currentLeads = loadLeads(); // Reload fresh to avoid resurrecting deleted leads
-          if (currentLeads.some(l => l.website === website)) continue;
-          const { emails, phoneNumbers, domain, companyName, scrapedPeople, sender } = await extractEmailsFromWebsite(website, browser);
-          // A lead is valid if we found any emails (scraped or Apollo) or Apollo contacts
-          if (emails.length > 0 || phoneNumbers.length > 0 || scrapedPeople.length > 0) {
-            const lead = {
-              website,
-              domain,
-              companyName,
-              emails,
-              phoneNumbers,
-              scrapedPeople,
-              sender,
-              industry,
-              timestamp: new Date().toISOString(),
-              emailsSent: false,
-              sentEmailLinks: [],
-            };
-            currentLeads.push(lead);
-            saveLeads(currentLeads);
-            websitesScraped++;
-            console.log(`Saved new lead for ${website}. Total leads: ${currentLeads.length}`);
-            io.emit('new-lead', lead);
-          } else {
-            console.log(`No emails found for ${website}.`);
-          }
-        }
-        console.log(`Found ${websitesFound} websites for industry ${industry} in country ${countryCode}. Scraped ${websitesScraped} new leads.`);
-
-        // Delay between country searches to avoid DuckDuckGo rate limiting from datacenter IP
-        await wait(randomInt(2000, 5000));
-      }
-
-      searchesCompletedInBatch++;
-
-      // After processing a batch of country codes, process emails
-      if (searchesCompletedInBatch >= COUNTRY_CODE_BATCH_SIZE) {
-        console.log(`[INFO] Completed ${searchesCompletedInBatch} searches. Triggering email queue processor.`);
-        await emailQueueProcessor();
-        searchesCompletedInBatch = 0;
-      }
-      console.log(`Finished batch for industry: ${industry}. Waiting for ${DELAY_BETWEEN_BATCHES_MS / 1000} seconds before next batch/industry.`);
+      console.log(`Finished industry: ${industry}. Waiting ${DELAY_BETWEEN_BATCHES_MS / 1000} seconds before next industry.`);
       await wait(DELAY_BETWEEN_BATCHES_MS);
 
-      // If all country codes for the current industry have been processed, move to the next industry
-      if (currentCountryCodeIndex >= countryCodesForSearch.length) {
-        console.log(`[INFO] Industry ${industry} completed. Relaunching browser for next industry.`);
-        if (browser) {
-          await browser.close();
-        }
-        browser = await puppeteer.launch({
-          headless: "new",
-          ignoreHTTPSErrors: true,
-          args: [
-            '--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--disable-dev-shm-usage',
-            '--disable-accelerated-2d-canvas',
-            '--disable-gpu',
-            '--ignore-certificate-errors',
-            '--ignore-ssl-errors',
-            '--ignore-certificate-errors-spki-list',
-            '--ignore-ssl-errors-ignore-untrusted',
-            '--disable-blink-features=AutomationControlled'
-          ],
-          protocolTimeout: PROTOCOL_TIMEOUT_MS,
-        });
-        currentIndustryIndex++;
-        currentCountryCodeIndex = 0; // Reset country code index for the new industry
-      }
+      // Move to the next industry
+      currentIndustryIndex++;
 
 
       console.log('\nFinished scraping all industries. Restarting in a bit...');
