@@ -862,6 +862,7 @@ manualCountryCodesForSearch: [
   maxPeopleToScrape: 100, // Maximum number of people (names, titles, emails) to scrape per website
   peoplePageConcurrency: 5, // Number of people pages to scrape concurrently
   searchPagesPerEngine: 30, // Number of search result pages to fetch per engine per TLD
+  concurrentTlds: 5, // Number of TLDs to search concurrently (each gets its own browser)
 
 
   emailDelay: { min: 3000, max: 8000 },
@@ -1930,480 +1931,455 @@ async function findContactPage(page, websiteUrl) {
 async function* getWebsitesByIndustry(industry, browser, countryCode = null, dialingCode = null) {
   const allLinks = new Set();
   let tldsToSearch = shuffleArray([...CONFIG.searchTlds]);
-  console.log(`Searching all ${tldsToSearch.length} TLDs for industry: ${industry}`);
+  const CONCURRENT_TLDS = CONFIG.concurrentTlds || 5;
+  console.log(`Searching all ${tldsToSearch.length} TLDs for industry: ${industry} (${CONCURRENT_TLDS} concurrent)`);
 
-    for (const tld of tldsToSearch) {
-    // Search engines list (defined once per TLD, reused across proxy attempts)
-    const getEnginePageUrl = (baseUrl, engineName, page) => {
-      if (page === 0) return baseUrl;
-      const sep = baseUrl.includes('?') ? '&' : '?';
-      if (engineName === 'bing') {
-        return baseUrl + sep + 'first=' + (page * 10 + 1);
-      }
-      if (engineName === 'ddg-html' || engineName === 'ddg-lite') {
-        return baseUrl + sep + 's=' + (page * 30);
-      }
-      return baseUrl + sep + 'page=' + (page + 1);
-    };
+  // Per-TLD search: each TLD gets its own browser instance for true concurrency
+  async function searchSingleTld(tld) {
+    const tldLinks = [];
+    const tldAllLinks = new Set();
+    let localBrowser = null;
 
-    const engines = [
-          {
-            name: 'ddg-html',
-            url: `https://html.duckduckgo.com/html/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: 'a.result__a',
-            cleanup: (link) => {
-              try {
-                const url = new URL(link);
-                if (url.hostname.includes('duckduckgo.com') && url.searchParams.has('uddg')) {
-                  const uddgUrl = url.searchParams.get('uddg');
-                  const parsed = new URL(uddgUrl);
-                  if (['http:', 'https:'].includes(parsed.protocol) && parsed.hostname) {
-                    return uddgUrl;
-                  }
-                }
-                return link;
-              } catch (e) {
-                return null;
-              }
-            }
-          },
-          {
-            name: 'ddg-lite',
-            url: `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: 'a.result-link',
-            cleanup: (link) => link
-          },
-          {
-            name: 'bing',
-            url: `https://www.bing.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: 'li.b_algo h2 a, .b_algo h2 a',
-            cleanup: (link) => {
-              try {
-                const url = new URL(link);
-                if (url.hostname.includes('bing.com') && url.searchParams.has('u')) {
-                  const bingRedirect = url.searchParams.get('u');
-                  let encoded = bingRedirect;
-                  if (encoded.startsWith('a1')) {
-                    encoded = encoded.substring(2);
-                  }
-                  const decoded = Buffer.from(encoded, 'base64').toString('utf-8');
-                  const parsed = new URL(decoded);
-                  if (['http:', 'https:'].includes(parsed.protocol) && parsed.hostname) {
-                    return decoded;
-                  }
-                }
-                return link;
-              } catch (e) {
-                return null;
-              }
-            }
-          },
-          {
-            name: 'brave',
-            url: `https://search.brave.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}&source=web`,
-            selector: '.snippet-title a, .result-header a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'mojeek',
-            url: `https://www.mojeek.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.results-standard a, .result a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'yandex',
-            url: `https://yandex.com/search/?text=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.organic__url a, .serp-item__link a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'aol',
-            url: `https://search.aol.com/aol/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.algo h3 a, .algo .compTitle a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'ask',
-            url: `https://www.ask.com/web?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.PartialSearchResults-item .result-title a, .PartialSearchResults-item-title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'lycos',
-            url: `https://search.lycos.com/web/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result-title a, .title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'dogpile',
-            url: `https://www.dogpile.com/serp?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result__a, .web-result__title-link',
-            cleanup: (link) => link
-          },
-          {
-            name: 'metacrawler',
-            url: `https://www.metacrawler.com/web?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result__a, .title-link',
-            cleanup: (link) => link
-          },
-          {
-            name: 'startpage',
-            url: `https://www.startpage.com/sp/search?query=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.w-gl__result-title a, .result-title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'swisscows',
-            url: `https://swisscows.com/en/web?query=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result__title a, .result-title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'qwant',
-            url: `https://www.qwant.com/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}&t=web`,
-            selector: '.web-result__title a, .result__title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'ecosia',
-            url: `https://www.ecosia.org/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result__title a, .result-title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'yep',
-            url: `https://yep.com/web?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result__title a, .result-title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'gibiru',
-            url: `https://gibiru.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result-title a, .title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'searx',
-            url: `https://searx.be/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}&categories=web`,
-            selector: '.result__title a, .result-title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'searx2',
-            url: `https://searx.tiekoetter.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}&categories=web`,
-            selector: '.result__title a, .result-title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'marginalia',
-            url: `https://search.marginalia.nu/search?query=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result a, .search-result a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'kagi',
-            url: `https://kagi.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result__title a, .result-title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'gigablast',
-            url: `https://www.gigablast.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.b_title a, .title a',
-            cleanup: (link) => link
-          },
-          {
-            name: 'exalead',
-            url: `https://www.exalead.com/search/web/results/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-            selector: '.result-title a, .title a',
-            cleanup: (link) => link
-          }
-        ];
+    try {
+      const tldSafeDir = tld.replace(/[^a-zA-Z0-9]/g, '_');
+      cleanupBrowserLocks('./browser_profile');
+      localBrowser = await puppeteer.launch({
+        headless: "new",
+        ignoreHTTPSErrors: true,
+        ...(getChromePath() ? { executablePath: getChromePath() } : {}),
+        args: getLaunchArgs(null),
+        userDataDir: `./browser_profile/${tldSafeDir}`,
+        protocolTimeout: PROTOCOL_TIMEOUT_MS,
+      });
 
-        // Try direct connection first, then rotate through proxies if all engines fail
-        let proxyAttempts = 0;
-        const maxProxyAttempts = proxyList.length;
-        let currentProxyIndex = 0;
-        let currentProxy = null; // Start with direct connection
-        let lastProxy = null;
+      // Search engines list (defined once per TLD)
+      const getEnginePageUrl = (baseUrl, engineName, page) => {
+        if (page === 0) return baseUrl;
+        const sep = baseUrl.includes('?') ? '&' : '?';
+        if (engineName === 'bing') {
+          return baseUrl + sep + 'first=' + (page * 10 + 1);
+        }
+        if (engineName === 'ddg-html' || engineName === 'ddg-lite') {
+          return baseUrl + sep + 's=' + (page * 30);
+        }
+        return baseUrl + sep + 'page=' + (page + 1);
+      };
 
-        while (proxyAttempts <= maxProxyAttempts) {
-          // Relaunch browser when proxy changes (including proxy -> direct)
-          if (currentProxy !== lastProxy) {
+      const engines = [
+        {
+          name: 'ddg-html',
+          url: `https://html.duckduckgo.com/html/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: 'a.result__a',
+          cleanup: (link) => {
             try {
-              await browser.close();
-            } catch (e) {
-              // ignore close errors
-            }
-            if (currentProxy) {
-              console.log(`[INFO] Relaunching browser with proxy: ${currentProxy}`);
-            } else {
-              console.log(`[INFO] Relaunching browser with direct connection`);
-            }
-            cleanupBrowserLocks('./browser_profile');
-            browser = await puppeteer.launch({
-              headless: "new",
-              ignoreHTTPSErrors: true,
-              executablePath: getChromePath(),
-              args: getLaunchArgs(currentProxy),
-              userDataDir: './browser_profile',
-              protocolTimeout: PROTOCOL_TIMEOUT_MS,
-            });
-            lastProxy = currentProxy;
-          }
-
-          try {
-
-            let switchedProxy = false;
-
-        for (const eng of engines) {
-              let engineLinks = [];
-              let switchProxy = false;
-              for (let page = 0; page < CONFIG.searchPagesPerEngine; page++) {
-                let engPage;
-                try {
-                  engPage = await browser.newPage();
-                  try {
-                    await engPage.evaluateOnNewDocument(() => {
-                      Object.defineProperty(navigator, 'webdriver', {
-                        get: () => false,
-                      });
-                      Object.defineProperty(navigator, 'plugins', {
-                        get: () => [1, 2, 3, 4, 5]
-                      });
-                      Object.defineProperty(navigator, 'languages', {
-                        get: () => ['en-US', 'en']
-                      });
-                    });
-                  } catch (e) {
-                    // Stealth injection may fail if page/session is already closed
-                  }
-                  // Small delay to let stealth plugin finish script injection
-                  await wait(100);
-                  if (engPage.isClosed()) continue;
-
-                  const randomUA = getRandomUserAgent();
-                  await engPage.setUserAgent(randomUA);
-                  await engPage.setExtraHTTPHeaders({
-                    'Accept-Language': 'en-US,en;q=0.9',
-                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-                    'Accept-Encoding': 'gzip, deflate, br',
-                    'Upgrade-Insecure-Requests': '1'
-                  });
-                  await engPage.setViewport({ width: 1366, height: 768 });
-
-                  const pageUrl = getEnginePageUrl(eng.url, eng.name, page);
-                  console.log(`[INFO] Searching ${eng.name} page ${page + 1} for ${industry} site:${tld.substring(1)} via ${currentProxy || 'direct'}`);
-                  await engPage.goto(pageUrl, { waitUntil: 'networkidle2', timeout: PROTOCOL_TIMEOUT_MS });
-
-                  // Try extracting links first — don't skip engines just because "captcha" appears on the page
-                  const engLinks = await engPage.$$eval(eng.selector, anchors =>
-                    anchors.map(a => a.href).filter(h => h && h.startsWith('http'))
-                  );
-                  const cleaned = engLinks.map(eng.cleanup).filter(l => l !== null);
-
-                  // Filter results to only keep URLs matching the target TLD/domain
-                  const tldDomain = tld.substring(1); // e.g. 'de', 'fr', 'com'
-                  const tldFiltered = cleaned.filter(link => {
-                    try {
-                      const url = new URL(link);
-                      const host = url.hostname.toLowerCase();
-                      // For 2-letter country TLDs or specific TLDs, verify hostname ends with it
-                      if (tldDomain.length <= 4 || tldDomain.includes('.')) {
-                        return host.endsWith('.' + tldDomain) || host === tldDomain;
-                      }
-                      // For generic TLDs like .com, .org, .net - accept but note they're broad
-                      return true;
-                    } catch (e) {
-                      return false;
-                    }
-                  });
-
-                  if (tldFiltered.length > 0) {
-                    console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned.length} results, ${tldFiltered.length} match TLD ${tld} for ${industry} via ${currentProxy || 'direct'}`);
-                    engineLinks.push(...tldFiltered);
-                  } else if (cleaned.length > 0) {
-                    console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned.length} results but 0 match TLD ${tld} - engine ignored site: filter`);
-                  } else {
-                    // No links found — now check if the page is actually blocked/captcha
-                    let pageContent = await engPage.content();
-                    let isBlocked = /No results found|captcha|unusual traffic|verify you are|robot|automated|access denied|blocked|unusual activity/i.test(pageContent);
-
-                    if (isBlocked && CAPTCHA_API_KEY) {
-                      console.log(`[INFO] ${eng.name} page ${page + 1} captcha detected, attempting to solve...`);
-                      const solved = await solveRecaptcha(engPage);
-                      if (solved) {
-                        await wait(randomInt(3000, 6000));
-                        const engLinks2 = await engPage.$$eval(eng.selector, anchors =>
-                          anchors.map(a => a.href).filter(h => h && h.startsWith('http'))
-                        );
-                        const cleaned2 = engLinks2.map(eng.cleanup).filter(l => l !== null);
-                        const tldFiltered2 = cleaned2.filter(link => {
-                          try {
-                            const url = new URL(link);
-                            const host = url.hostname.toLowerCase();
-                            if (tldDomain.length <= 4 || tldDomain.includes('.')) {
-                              return host.endsWith('.' + tldDomain) || host === tldDomain;
-                            }
-                            return true;
-                          } catch (e) {
-                            return false;
-                          }
-                        });
-                        if (tldFiltered2.length > 0) {
-                          console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned2.length} results, ${tldFiltered2.length} match TLD ${tld} after captcha for ${industry} via ${currentProxy || 'direct'}`);
-                          engineLinks.push(...tldFiltered2);
-                        } else if (cleaned2.length > 0) {
-                          console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned2.length} results after captcha but 0 match TLD ${tld}`);
-                        }
-                        try { if (!engPage.isClosed()) await engPage.close(); } catch (e) {}
-                        break; // Success after captcha, move to next page
-                      }
-                      pageContent = await engPage.content();
-                      isBlocked = /No results found|captcha|unusual traffic|verify you are|robot|automated|access denied|blocked|unusual activity/i.test(pageContent);
-                    }
-
-                    if (isBlocked || cleaned.length === 0) {
-                      try { if (!engPage.isClosed()) await engPage.close(); } catch (e) {}
-                      continue; // Try next page
-                    }
-                  }
-                  try { if (!engPage.isClosed()) await engPage.close(); } catch (e) {}
-                } catch (err) {
-                  console.log(`[INFO] ${eng.name} page ${page + 1} failed for ${industry} site:${tld.substring(1)}: ${err.message}`);
-                  try { if (engPage && !engPage.isClosed()) await engPage.close(); } catch (e) {}
-                  if (currentProxy && err.message && (err.message.includes('ERR_CONNECTION') || err.message.toLowerCase().includes('timed_out') || err.message.toLowerCase().includes('connection_reset') || err.message.toLowerCase().includes('empty_response') || err.message.includes('Protocol error') || err.message.includes('Session closed'))) {
-                    failedProxies.add(currentProxy);
-                    // Switch proxy immediately on connection failure
-                    proxyAttempts++;
-                    currentProxyIndex++;
-                    if (currentProxyIndex < proxyList.length) {
-                      currentProxy = proxyList[currentProxyIndex];
-                      // Skip already-failed proxies
-                      while (failedProxies.has(currentProxy) && currentProxyIndex < proxyList.length - 1) {
-                        currentProxyIndex++;
-                        currentProxy = proxyList[currentProxyIndex];
-                      }
-                      console.log(`[INFO] Connection failure on ${eng.name}, switching to proxy: ${currentProxy}`);
-                      switchProxy = true;
-                      break; // Break page loop, restart with new proxy
-                    } else {
-                      // All proxies exhausted - try direct connection
-                      console.log(`[INFO] All proxies exhausted for ${industry} site:${tld.substring(1)}, trying direct connection...`);
-                      currentProxy = null;
-                      switchProxy = true;
-                      break;
-                    }
-                  }
+              const url = new URL(link);
+              if (url.hostname.includes('duckduckgo.com') && url.searchParams.has('uddg')) {
+                const uddgUrl = url.searchParams.get('uddg');
+                const parsed = new URL(uddgUrl);
+                if (['http:', 'https:'].includes(parsed.protocol) && parsed.hostname) {
+                  return uddgUrl;
                 }
-                if (switchProxy) break;
-                await wait(randomInt(500, 1500));
               }
-              if (switchProxy) {
-                switchedProxy = true;
-                break; // Break engine loop, restart with new proxy
+              return link;
+            } catch (e) {
+              return null;
+            }
+          }
+        },
+        {
+          name: 'ddg-lite',
+          url: `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: 'a.result-link',
+          cleanup: (link) => link
+        },
+        {
+          name: 'bing',
+          url: `https://www.bing.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: 'li.b_algo h2 a, .b_algo h2 a',
+          cleanup: (link) => {
+            try {
+              const url = new URL(link);
+              if (url.hostname.includes('bing.com') && url.searchParams.has('u')) {
+                const bingRedirect = url.searchParams.get('u');
+                let encoded = bingRedirect;
+                if (encoded.startsWith('a1')) {
+                  encoded = encoded.substring(2);
+                }
+                const decoded = Buffer.from(encoded, 'base64').toString('utf-8');
+                const parsed = new URL(decoded);
+                if (['http:', 'https:'].includes(parsed.protocol) && parsed.hostname) {
+                  return decoded;
+                }
               }
-              if (engineLinks.length > 0) {
-                // Filter and yield each website from this engine immediately for scraping
-                const filtered = engineLinks.filter(link => {
+              return link;
+            } catch (e) {
+              return null;
+            }
+          }
+        },
+        {
+          name: 'brave',
+          url: `https://search.brave.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}&source=web`,
+          selector: '.snippet-title a, .result-header a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'mojeek',
+          url: `https://www.mojeek.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.results-standard a, .result a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'yandex',
+          url: `https://yandex.com/search/?text=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.organic__url a, .serp-item__link a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'aol',
+          url: `https://search.aol.com/aol/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.algo h3 a, .algo .compTitle a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'ask',
+          url: `https://www.ask.com/web?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.PartialSearchResults-item .result-title a, .PartialSearchResults-item-title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'lycos',
+          url: `https://search.lycos.com/web/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result-title a, .title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'dogpile',
+          url: `https://www.dogpile.com/serp?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result__a, .web-result__title-link',
+          cleanup: (link) => link
+        },
+        {
+          name: 'metacrawler',
+          url: `https://www.metacrawler.com/web?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result__a, .title-link',
+          cleanup: (link) => link
+        },
+        {
+          name: 'startpage',
+          url: `https://www.startpage.com/sp/search?query=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.w-gl__result-title a, .result-title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'swisscows',
+          url: `https://swisscows.com/en/web?query=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result__title a, .result-title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'qwant',
+          url: `https://www.qwant.com/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}&t=web`,
+          selector: '.web-result__title a, .result__title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'ecosia',
+          url: `https://www.ecosia.org/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result__title a, .result-title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'yep',
+          url: `https://yep.com/web?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result__title a, .result-title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'gibiru',
+          url: `https://gibiru.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result-title a, .title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'searx',
+          url: `https://searx.be/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}&categories=web`,
+          selector: '.result__title a, .result-title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'searx2',
+          url: `https://searx.tiekoetter.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}&categories=web`,
+          selector: '.result__title a, .result-title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'marginalia',
+          url: `https://search.marginalia.nu/search?query=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result a, .search-result a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'kagi',
+          url: `https://kagi.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result__title a, .result-title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'gigablast',
+          url: `https://www.gigablast.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.b_title a, .title a',
+          cleanup: (link) => link
+        },
+        {
+          name: 'exalead',
+          url: `https://www.exalead.com/search/web/results/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: '.result-title a, .title a',
+          cleanup: (link) => link
+        }
+      ];
+
+      // Try direct connection first, then rotate through proxies if all engines fail
+      let proxyAttempts = 0;
+      const maxProxyAttempts = proxyList.length;
+      let currentProxyIndex = 0;
+      let currentProxy = null;
+      let lastProxy = null;
+
+      while (proxyAttempts <= maxProxyAttempts) {
+        // Relaunch browser when proxy changes
+        if (currentProxy !== lastProxy) {
+          try { if (localBrowser) await localBrowser.close(); } catch (e) {}
+          if (currentProxy) {
+            console.log(`[INFO] TLD ${tld}: Relaunching browser with proxy: ${currentProxy}`);
+          } else {
+            console.log(`[INFO] TLD ${tld}: Relaunching browser with direct connection`);
+          }
+          cleanupBrowserLocks(`./browser_profile/${tldSafeDir}`);
+          localBrowser = await puppeteer.launch({
+            headless: "new",
+            ignoreHTTPSErrors: true,
+            ...(getChromePath() ? { executablePath: getChromePath() } : {}),
+            args: getLaunchArgs(currentProxy),
+            userDataDir: `./browser_profile/${tldSafeDir}`,
+            protocolTimeout: PROTOCOL_TIMEOUT_MS,
+          });
+          lastProxy = currentProxy;
+        }
+
+        try {
+          let switchedProxy = false;
+
+          for (const eng of engines) {
+            let engineLinks = [];
+            let switchProxy = false;
+            for (let page = 0; page < CONFIG.searchPagesPerEngine; page++) {
+              let engPage;
+              try {
+                engPage = await localBrowser.newPage();
+                try {
+                  await engPage.evaluateOnNewDocument(() => {
+                    Object.defineProperty(navigator, 'webdriver', { get: () => false });
+                    Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+                    Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
+                  });
+                } catch (e) {}
+                await wait(100);
+                if (engPage.isClosed()) continue;
+
+                const randomUA = getRandomUserAgent();
+                await engPage.setUserAgent(randomUA);
+                await engPage.setExtraHTTPHeaders({
+                  'Accept-Language': 'en-US,en;q=0.9',
+                  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+                  'Accept-Encoding': 'gzip, deflate, br',
+                  'Upgrade-Insecure-Requests': '1'
+                });
+                await engPage.setViewport({ width: 1366, height: 768 });
+
+                const pageUrl = getEnginePageUrl(eng.url, eng.name, page);
+                console.log(`[INFO] TLD ${tld} | Searching ${eng.name} page ${page + 1} for ${industry} site:${tld.substring(1)} via ${currentProxy || 'direct'}`);
+                await engPage.goto(pageUrl, { waitUntil: 'networkidle2', timeout: PROTOCOL_TIMEOUT_MS });
+
+                const engLinks = await engPage.$$eval(eng.selector, anchors =>
+                  anchors.map(a => a.href).filter(h => h && h.startsWith('http'))
+                );
+                const cleaned = engLinks.map(eng.cleanup).filter(l => l !== null);
+
+                // Filter results to only keep URLs matching the target TLD/domain
+                const tldDomain = tld.substring(1);
+                const tldFiltered = cleaned.filter(link => {
                   try {
                     const url = new URL(link);
                     const host = url.hostname.toLowerCase();
-                    const linkLower = link.toLowerCase();
-                    const path = url.pathname.toLowerCase();
-
-                    // Exclude search engine domains themselves
-                    if (excludedDomainsLower.some(d => host.includes(d) || host === d)) {
-                      return false;
+                    if (tldDomain.length <= 4 || tldDomain.includes('.')) {
+                      return host.endsWith('.' + tldDomain) || host === tldDomain;
                     }
-
-                    // Exclude subdomains of search engines and useless sites
-                    if (excludedDomainsLower.some(d => host.endsWith('.' + d.replace('.', '\\.')))) {
-                      return false;
-                    }
-
-                    // Exclude Bing redirect/click tracking links
-                    if (linkLower.includes('/ck/a?') || linkLower.includes('bing.com/ck/a')) {
-                      return false;
-                    }
-
-                    // Exclude google translate and similar redirect services
-                    if (linkLower.includes('translate.google.com/translate') ||
-                        linkLower.includes('google.com/url') ||
-                        linkLower.includes('webcache.googleusercontent.com')) {
-                      return false;
-                    }
-
-                    // Exclude rubbish path patterns (directories, aggregators, listings, etc.)
-                    if (RUBBISH_PATH_PATTERNS.some(pat => path.includes(pat))) {
-                      return false;
-                    }
-
-                    // Exclude URLs with query parameters that look like search/tracking
-                    const searchParams = url.search.toLowerCase();
-                    if (searchParams.includes('utm_source') || searchParams.includes('utm_medium') ||
-                        searchParams.includes('utm_campaign') || searchParams.includes('fbclid') ||
-                        searchParams.includes('gclid') || searchParams.includes('ref=') ||
-                        searchParams.includes('source=') || searchParams.includes('medium=')) {
-                      return false;
-                    }
-
-                    // Exclude very short paths that are likely search results pages
-                    if (path === '/' || path === '/index' || path === '/index.html' || path === '/home') {
-                      return false;
-                    }
-
-                    const hasIrrelevantKeyword = CONFIG.irrelevantKeywords.some(keyword => linkLower.includes(keyword));
-                    return !hasIrrelevantKeyword;
-                  } catch (error) {
-                    return false;
-                  }
+                    return true;
+                  } catch (e) { return false; }
                 });
-                for (const link of filtered) {
-                  if (!allLinks.has(link)) {
-                    allLinks.add(link);
-                    yield link;
+
+                if (tldFiltered.length > 0) {
+                  console.log(`[INFO] TLD ${tld} | ${eng.name} page ${page + 1}: ${cleaned.length} results, ${tldFiltered.length} match TLD`);
+                  engineLinks.push(...tldFiltered);
+                } else if (cleaned.length > 0) {
+                  console.log(`[INFO] TLD ${tld} | ${eng.name} page ${page + 1}: ${cleaned.length} results but 0 match TLD ${tld}`);
+                } else {
+                  let pageContent = await engPage.content();
+                  let isBlocked = /No results found|captcha|unusual traffic|verify you are|robot|automated|access denied|blocked|unusual activity/i.test(pageContent);
+
+                  if (isBlocked && CAPTCHA_API_KEY) {
+                    console.log(`[INFO] TLD ${tld} | ${eng.name} page ${page + 1} captcha detected, attempting to solve...`);
+                    const solved = await solveRecaptcha(engPage);
+                    if (solved) {
+                      await wait(randomInt(3000, 6000));
+                      const engLinks2 = await engPage.$$eval(eng.selector, anchors =>
+                        anchors.map(a => a.href).filter(h => h && h.startsWith('http'))
+                      );
+                      const cleaned2 = engLinks2.map(eng.cleanup).filter(l => l !== null);
+                      const tldFiltered2 = cleaned2.filter(link => {
+                        try {
+                          const url = new URL(link);
+                          const host = url.hostname.toLowerCase();
+                          if (tldDomain.length <= 4 || tldDomain.includes('.')) {
+                            return host.endsWith('.' + tldDomain) || host === tldDomain;
+                          }
+                          return true;
+                        } catch (e) { return false; }
+                      });
+                      if (tldFiltered2.length > 0) {
+                        console.log(`[INFO] TLD ${tld} | ${eng.name} page ${page + 1} after captcha: ${tldFiltered2.length} match TLD`);
+                        engineLinks.push(...tldFiltered2);
+                      }
+                      try { if (!engPage.isClosed()) await engPage.close(); } catch (e) {}
+                      break;
+                    }
+                    pageContent = await engPage.content();
+                    isBlocked = /No results found|captcha|unusual traffic|verify you are|robot|automated|access denied|blocked|unusual activity/i.test(pageContent);
+                  }
+
+                  if (isBlocked || cleaned.length === 0) {
+                    try { if (!engPage.isClosed()) await engPage.close(); } catch (e) {}
+                    continue;
+                  }
+                }
+                try { if (!engPage.isClosed()) await engPage.close(); } catch (e) {}
+              } catch (err) {
+                console.log(`[INFO] TLD ${tld} | ${eng.name} page ${page + 1} failed: ${err.message}`);
+                try { if (engPage && !engPage.isClosed()) await engPage.close(); } catch (e) {}
+                if (currentProxy && err.message && (err.message.includes('ERR_CONNECTION') || err.message.toLowerCase().includes('timed_out') || err.message.toLowerCase().includes('connection_reset') || err.message.toLowerCase().includes('empty_response') || err.message.includes('Protocol error') || err.message.includes('Session closed'))) {
+                  failedProxies.add(currentProxy);
+                  proxyAttempts++;
+                  currentProxyIndex++;
+                  if (currentProxyIndex < proxyList.length) {
+                    currentProxy = proxyList[currentProxyIndex];
+                    while (failedProxies.has(currentProxy) && currentProxyIndex < proxyList.length - 1) {
+                      currentProxyIndex++;
+                      currentProxy = proxyList[currentProxyIndex];
+                    }
+                    console.log(`[INFO] TLD ${tld} | Connection failure on ${eng.name}, switching to proxy: ${currentProxy}`);
+                    switchProxy = true;
+                    break;
+                  } else {
+                    console.log(`[INFO] TLD ${tld} | All proxies exhausted, trying direct connection...`);
+                    currentProxy = null;
+                    switchProxy = true;
+                    break;
                   }
                 }
               }
-              // Delay between engines to reduce rate limiting and captcha triggering
+              if (switchProxy) break;
               await wait(randomInt(500, 1500));
             }
-
-            if (switchedProxy) {
-              continue; // Restart while loop with new proxy
-            }
-            // All engines processed for this TLD; move to next TLD
-            break;
-          } catch (error) {
-            const msg = error.message || String(error);
-            console.error(`Attempt ${proxyAttempts + 1}/${maxProxyAttempts + 1} failed for TLD ${tld}: ${msg}`);
-            if (currentProxy) {
-              failedProxies.add(currentProxy);
-            }
-            proxyAttempts++;
-            currentProxyIndex++;
-            while (currentProxyIndex < proxyList.length && failedProxies.has(proxyList[currentProxyIndex])) {
-              currentProxyIndex++;
-            }
-            if (currentProxyIndex < proxyList.length) {
-              currentProxy = proxyList[currentProxyIndex];
-            } else {
-              currentProxy = null;
-            }
-            if (!currentProxy) {
-              console.error(`Giving up on TLD ${tld} after exhausting all proxies and direct connection.`);
+            if (switchProxy) {
+              switchedProxy = true;
               break;
             }
+            if (engineLinks.length > 0) {
+              const filtered = engineLinks.filter(link => {
+                try {
+                  const url = new URL(link);
+                  const host = url.hostname.toLowerCase();
+                  const linkLower = link.toLowerCase();
+                  const path = url.pathname.toLowerCase();
+                  if (excludedDomainsLower.some(d => host.includes(d) || host === d)) return false;
+                  if (excludedDomainsLower.some(d => host.endsWith('.' + d.replace('.', '\\.')))) return false;
+                  if (linkLower.includes('/ck/a?') || linkLower.includes('bing.com/ck/a')) return false;
+                  if (linkLower.includes('translate.google.com/translate') || linkLower.includes('google.com/url') || linkLower.includes('webcache.googleusercontent.com')) return false;
+                  if (RUBBISH_PATH_PATTERNS.some(pat => path.includes(pat))) return false;
+                  const searchParams = url.search.toLowerCase();
+                  if (searchParams.includes('utm_source') || searchParams.includes('utm_medium') || searchParams.includes('utm_campaign') || searchParams.includes('fbclid') || searchParams.includes('gclid') || searchParams.includes('ref=') || searchParams.includes('source=') || searchParams.includes('medium=')) return false;
+                  if (path === '/' || path === '/index' || path === '/index.html' || path === '/home') return false;
+                  const hasIrrelevantKeyword = CONFIG.irrelevantKeywords.some(keyword => linkLower.includes(keyword));
+                  return !hasIrrelevantKeyword;
+                } catch (error) { return false; }
+              });
+              for (const link of filtered) {
+                if (!tldAllLinks.has(link)) {
+                  tldAllLinks.add(link);
+                  tldLinks.push(link);
+                }
+              }
+            }
+            await wait(randomInt(500, 1500));
+          }
+
+          if (switchedProxy) continue;
+          break; // All engines processed for this TLD
+        } catch (error) {
+          const msg = error.message || String(error);
+          console.error(`[ERROR] TLD ${tld} | Attempt ${proxyAttempts + 1}/${maxProxyAttempts + 1} failed: ${msg}`);
+          if (currentProxy) failedProxies.add(currentProxy);
+          proxyAttempts++;
+          currentProxyIndex++;
+          while (currentProxyIndex < proxyList.length && failedProxies.has(proxyList[currentProxyIndex])) {
+            currentProxyIndex++;
+          }
+          if (currentProxyIndex < proxyList.length) {
+            currentProxy = proxyList[currentProxyIndex];
+          } else {
+            currentProxy = null;
+          }
+          if (!currentProxy) {
+            console.error(`[ERROR] TLD ${tld} | Giving up after exhausting all proxies and direct connection.`);
+            break;
           }
         }
-
-        // Delay between TLD searches to avoid rate limiting
-        await wait(randomInt(500, 1500));
+      }
+    } catch (error) {
+      console.error(`[ERROR] TLD ${tld} | Fatal error: ${error.message}`);
+    } finally {
+      try { if (localBrowser) await localBrowser.close(); } catch (e) {}
     }
 
-    return;
+    return tldLinks;
   }
+
+  // Process TLDs in concurrent batches
+  for (let i = 0; i < tldsToSearch.length; i += CONCURRENT_TLDS) {
+    const batch = tldsToSearch.slice(i, i + CONCURRENT_TLDS);
+    console.log(`[INFO] Processing TLD batch (${batch.length}): ${batch.join(', ')}`);
+
+    const tldPromises = batch.map(tld => searchSingleTld(tld));
+
+    // Yield results as each TLD completes
+    for (const promise of tldPromises) {
+      try {
+        const links = await promise;
+        for (const link of links) {
+          if (!allLinks.has(link)) {
+            allLinks.add(link);
+            yield link;
+          }
+        }
+      } catch (e) {
+        console.error(`[ERROR] TLD batch promise failed: ${e.message}`);
+      }
+    }
+  }
+
+  return;
+}
 
 // Search engines and useless sites to exclude from results
 const EXCLUDED_DOMAINS = [
@@ -3232,7 +3208,7 @@ async function main(io) {
   let browser = await puppeteer.launch({
     headless: "new",
     ignoreHTTPSErrors: true,
-    executablePath: getChromePath(),
+    ...(getChromePath() ? { executablePath: getChromePath() } : {}),
     args: getLaunchArgs(),
     userDataDir: './browser_profile',
     protocolTimeout: PROTOCOL_TIMEOUT_MS,
@@ -3317,7 +3293,7 @@ async function main(io) {
       browser = await puppeteer.launch({
         headless: "new", // Changed to "new" as per deprecation warning
         ignoreHTTPSErrors: true, // Add this line
-        executablePath: getChromePath(),
+        ...(getChromePath() ? { executablePath: getChromePath() } : {}),
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
