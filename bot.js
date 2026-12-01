@@ -14,6 +14,40 @@ let currentIndustryIndex = 0;
 const DELAY_BETWEEN_BATCHES_MS = 5 * 1000; // 5 second delay between batches
 const PROTOCOL_TIMEOUT_MS = 120000; // 2 minutes for slow government/corporate sites
 
+// Resolve Chrome/Chromium executable path (Windows + hosted environments)
+function getChromePath() {
+  // 1. Respect explicit env override
+  if (process.env.PUPPETEER_EXECUTABLE_PATH && fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)) {
+    return process.env.PUPPETEER_EXECUTABLE_PATH;
+  }
+
+  // 2. Check common Windows Chrome/Edge paths
+  const winPaths = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Users\\' + (process.env.USERNAME || '') + '\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
+  ];
+  for (const p of winPaths) {
+    if (fs.existsSync(p)) return p;
+  }
+
+  // 3. Check Puppeteer downloaded Chromium (search any revision)
+  const localChromiumDir = path.join(__dirname, 'node_modules', 'puppeteer', '.local-chromium');
+  if (fs.existsSync(localChromiumDir)) {
+    try {
+      const revisions = fs.readdirSync(localChromiumDir);
+      for (const rev of revisions) {
+        const chromeExe = path.join(localChromiumDir, rev, 'chrome-win', 'chrome.exe');
+        if (fs.existsSync(chromeExe)) return chromeExe;
+      }
+    } catch (e) {}
+  }
+
+  return null;
+}
+
 // Proxy support with rotation — Proxyscrape API + static list
 const PROXY_API_KEY = process.env.PROXY_API_KEY || 'HVIsHemQvnWDqumZo9707iGXo0VpmypJaj4S51RiLUHMBtuYS1cpGcHQFSgTrshR';
 const CAPTCHA_SERVICE = process.env.CAPTCHA_SERVICE || '2captcha';
@@ -2110,6 +2144,7 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
             browser = await puppeteer.launch({
               headless: "new",
               ignoreHTTPSErrors: true,
+              executablePath: getChromePath(),
               args: getLaunchArgs(currentProxy),
               userDataDir: './browser_profile',
               protocolTimeout: PROTOCOL_TIMEOUT_MS,
@@ -3156,6 +3191,7 @@ async function main(io) {
   let browser = await puppeteer.launch({
     headless: "new",
     ignoreHTTPSErrors: true,
+    executablePath: getChromePath(),
     args: getLaunchArgs(),
     userDataDir: './browser_profile',
     protocolTimeout: PROTOCOL_TIMEOUT_MS,
@@ -3240,6 +3276,7 @@ async function main(io) {
       browser = await puppeteer.launch({
         headless: "new", // Changed to "new" as per deprecation warning
         ignoreHTTPSErrors: true, // Add this line
+        executablePath: getChromePath(),
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
