@@ -2165,9 +2165,28 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
                   );
                   const cleaned = engLinks.map(eng.cleanup).filter(l => l !== null);
 
-                  if (cleaned.length > 0) {
-                    console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned.length} results for ${industry} site:${tld.substring(1)}`);
-                    engineLinks.push(...cleaned);
+                  // Filter results to only keep URLs matching the target TLD/domain
+                  const tldDomain = tld.substring(1); // e.g. 'de', 'fr', 'com'
+                  const tldFiltered = cleaned.filter(link => {
+                    try {
+                      const url = new URL(link);
+                      const host = url.hostname.toLowerCase();
+                      // For 2-letter country TLDs or specific TLDs, verify hostname ends with it
+                      if (tldDomain.length <= 4 || tldDomain.includes('.')) {
+                        return host.endsWith('.' + tldDomain) || host === tldDomain;
+                      }
+                      // For generic TLDs like .com, .org, .net - accept but note they're broad
+                      return true;
+                    } catch (e) {
+                      return false;
+                    }
+                  });
+
+                  if (tldFiltered.length > 0) {
+                    console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned.length} results, ${tldFiltered.length} match TLD ${tld} for ${industry} via ${currentProxy || 'direct'}`);
+                    engineLinks.push(...tldFiltered);
+                  } else if (cleaned.length > 0) {
+                    console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned.length} results but 0 match TLD ${tld} - engine ignored site: filter`);
                   } else {
                     // No links found — now check if the page is actually blocked/captcha
                     let pageContent = await engPage.content();
@@ -2182,15 +2201,29 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
                           anchors.map(a => a.href).filter(h => h && h.startsWith('http'))
                         );
                         const cleaned2 = engLinks2.map(eng.cleanup).filter(l => l !== null);
-                        if (cleaned2.length > 0) {
-                          console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned2.length} results after captcha solve for ${industry} site:${tld.substring(1)}`);
-                          engineLinks.push(...cleaned2);
-                          try { if (!engPage.isClosed()) await engPage.close(); } catch (e) {}
-                          break; // Success after captcha, move to next page
+                        const tldFiltered2 = cleaned2.filter(link => {
+                          try {
+                            const url = new URL(link);
+                            const host = url.hostname.toLowerCase();
+                            if (tldDomain.length <= 4 || tldDomain.includes('.')) {
+                              return host.endsWith('.' + tldDomain) || host === tldDomain;
+                            }
+                            return true;
+                          } catch (e) {
+                            return false;
+                          }
+                        });
+                        if (tldFiltered2.length > 0) {
+                          console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned2.length} results, ${tldFiltered2.length} match TLD ${tld} after captcha for ${industry} via ${currentProxy || 'direct'}`);
+                          engineLinks.push(...tldFiltered2);
+                        } else if (cleaned2.length > 0) {
+                          console.log(`[INFO] ${eng.name} page ${page + 1} returned ${cleaned2.length} results after captcha but 0 match TLD ${tld}`);
                         }
-                        pageContent = await engPage.content();
-                        isBlocked = /No results found|captcha|unusual traffic|verify you are|robot|automated|access denied|blocked|unusual activity/i.test(pageContent);
+                        try { if (!engPage.isClosed()) await engPage.close(); } catch (e) {}
+                        break; // Success after captcha, move to next page
                       }
+                      pageContent = await engPage.content();
+                      isBlocked = /No results found|captcha|unusual traffic|verify you are|robot|automated|access denied|blocked|unusual activity/i.test(pageContent);
                     }
 
                     if (isBlocked || cleaned.length === 0) {
