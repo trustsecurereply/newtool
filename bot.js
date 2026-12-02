@@ -9,6 +9,19 @@ const fs = require('fs');
 const path = require('path');
 const nodemailer = require('nodemailer');
 
+// Load English dictionary from english-words package for name validation
+const ENGLISH_DICT = new Set();
+try {
+  const dictPath = path.join(__dirname, 'node_modules', 'english-words', 'english-words.txt');
+  if (fs.existsSync(dictPath)) {
+    const dictWords = fs.readFileSync(dictPath, 'utf8').split('\n').map(w => w.trim().toLowerCase()).filter(Boolean);
+    dictWords.forEach(w => ENGLISH_DICT.add(w));
+    console.log(`[INFO] Loaded ${ENGLISH_DICT.size} English dictionary words for name validation`);
+  }
+} catch (e) {
+  console.log('[INFO] Could not load English dictionary:', e.message);
+}
+
 // Global state for staggered search
 let currentIndustryIndex = 0;
 const DELAY_BETWEEN_BATCHES_MS = 5 * 1000; // 5 second delay between batches
@@ -1315,7 +1328,7 @@ irrelevantPhrases: [
     'crunchbase', 'owler', 'zoominfo', 'apollo.io', 'dnb.com', 'hoovers', 'manta', 'yellowpages', 'yelp', 'thomasnet',
     'alibaba', 'amazon', 'ebay', 'etsy', 'walmart', 'duckduckgo'
   ],
-  
+
   dataFile: 'leads.json',
 }
 
@@ -2597,8 +2610,24 @@ function isValidName(name, title, irrelevantPhrases) {
 
   // Reject common non-person single words
   const commonNonNames = ['team', 'contact', 'about', 'home', 'admin', 'info', 'support', 'sales', 'help', 'news', 'blog', 'careers', 'jobs', 'press', 'legal', 'privacy', 'terms', 'sitemap', 'company', 'business', 'service', 'services', 'product', 'products', 'solution', 'solutions', 'platform', 'portal', 'dashboard', 'login', 'signup', 'register', 'welcome', 'index', 'main', 'default', 'system', 'user', 'users', 'member', 'members', 'staff', 'people', 'person', 'profile', 'profiles', 'account', 'accounts', 'portal', 'portal', 'web', 'site', 'page', 'pages', 'portal', 'portal', 'corporate', 'enterprise', 'global', 'international', 'limited', 'ltd', 'llc', 'inc', 'corp', 'company', 'group', 'holdings', 'co', 'com', 'org', 'net', 'gov', 'edu', 'co.uk', 'com.au'];
+
   if (commonNonNames.includes(single.toLowerCase())) {
     return false;
+  }
+
+  // Use English dictionary: if a single word is in the dictionary AND all lowercase,
+  // it's a common word, not a proper name (real names are capitalized like "John", "Rose")
+  if (words.length === 1 && /^[a-z]+$/.test(single) && ENGLISH_DICT.has(single.toLowerCase())) {
+    return false;
+  }
+
+  // For multi-word names: reject if ALL words are common dictionary words in lowercase
+  // Real person names typically have at least one capitalized proper noun
+  if (words.length >= 2) {
+    const allLowercaseDictWords = words.every(w => /^[a-z]+$/.test(w) && ENGLISH_DICT.has(w.toLowerCase()));
+    if (allLowercaseDictWords) {
+      return false;
+    }
   }
 
   return true;

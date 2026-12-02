@@ -10,6 +10,7 @@
   "license": "ISC",
   "dependencies": {
     "dotenv": "^16.4.5",
+    "english-words": "^0.0.1",
     "express": "^4.19.2",
     "nodemailer": "^6.9.13",
     "puppeteer": "^19.0.0",
