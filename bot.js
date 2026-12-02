@@ -862,7 +862,7 @@ manualCountryCodesForSearch: [
   maxPeopleToScrape: 100, // Maximum number of people (names, titles, emails) to scrape per website
   peoplePageConcurrency: 5, // Number of people pages to scrape concurrently
   searchPagesPerEngine: 30, // Number of search result pages to fetch per engine per TLD
-  concurrentTlds: 5, // Number of TLDs to search concurrently (each gets its own browser)
+  concurrentTlds: 1, // Number of TLDs to search concurrently (each gets its own browser)
 
 
   emailDelay: { min: 3000, max: 8000 },
@@ -1967,31 +1967,6 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
 
       const engines = [
         {
-          name: 'bing',
-          url: `https://www.bing.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
-          selector: 'li.b_algo h2 a, .b_algo h2 a',
-          cleanup: (link) => {
-            try {
-              const url = new URL(link);
-              if (url.hostname.includes('bing.com') && url.searchParams.has('u')) {
-                const bingRedirect = url.searchParams.get('u');
-                let encoded = bingRedirect;
-                if (encoded.startsWith('a1')) {
-                  encoded = encoded.substring(2);
-                }
-                const decoded = Buffer.from(encoded, 'base64').toString('utf-8');
-                const parsed = new URL(decoded);
-                if (['http:', 'https:'].includes(parsed.protocol) && parsed.hostname) {
-                  return decoded;
-                }
-              }
-              return link;
-            } catch (e) {
-              return null;
-            }
-          }
-        },
-        {
           name: 'ddg-html',
           url: `https://html.duckduckgo.com/html/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
           selector: 'a.result__a',
@@ -2016,6 +1991,31 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
           url: `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
           selector: 'a.result-link',
           cleanup: (link) => link
+        },
+        {
+          name: 'bing',
+          url: `https://www.bing.com/search?q=${encodeURIComponent(`"${industry}" site:${tld.substring(1)}`)}`,
+          selector: 'li.b_algo h2 a, .b_algo h2 a',
+          cleanup: (link) => {
+            try {
+              const url = new URL(link);
+              if (url.hostname.includes('bing.com') && url.searchParams.has('u')) {
+                const bingRedirect = url.searchParams.get('u');
+                let encoded = bingRedirect;
+                if (encoded.startsWith('a1')) {
+                  encoded = encoded.substring(2);
+                }
+                const decoded = Buffer.from(encoded, 'base64').toString('utf-8');
+                const parsed = new URL(decoded);
+                if (['http:', 'https:'].includes(parsed.protocol) && parsed.hostname) {
+                  return decoded;
+                }
+              }
+              return link;
+            } catch (e) {
+              return null;
+            }
+          }
         },
         {
           name: 'brave',
