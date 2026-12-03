@@ -1961,7 +1961,6 @@ async function* getWebsitesByIndustry(industry, browser, countryCode = null, dia
         ignoreHTTPSErrors: true,
         ...(getChromePath() ? { executablePath: getChromePath() } : {}),
         args: getLaunchArgs(null),
-        userDataDir: `./browser_profile/${tldSafeDir}`,
         protocolTimeout: PROTOCOL_TIMEOUT_MS,
       });
 
@@ -3128,7 +3127,6 @@ async function main(io) {
     ignoreHTTPSErrors: true,
     ...(getChromePath() ? { executablePath: getChromePath() } : {}),
     args: getLaunchArgs(),
-    userDataDir: './browser_profile',
     protocolTimeout: PROTOCOL_TIMEOUT_MS,
   });
 
