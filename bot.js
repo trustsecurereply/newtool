@@ -471,6 +471,24 @@ function isJunkEmail(email) {
   const localPart = emailLower.substring(0, atIndex);
   const domain = emailLower.substring(atIndex + 1);
 
+  // Reject image file names (these match email regex but are actually images)
+  const imageExtensions = [
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.tiff', '.ico', '.apng', '.avif'
+  ];
+  if (imageExtensions.some(ext => domain.endsWith(ext) || localPart.endsWith(ext))) {
+    return true;
+  }
+
+  // Reject filenames that look like image assets (contain widthxheight pattern like 485x364)
+  if (/\d+x\d+@\d+x/.test(emailLower)) {
+    return true;
+  }
+
+  // Reject URLs/paths that contain slashes (not real emails)
+  if (emailLower.includes('/') || emailLower.includes('\\')) {
+    return true;
+  }
+
   // Reject junk domains
   const junkDomains = [
     'example.com', 'example.org', 'example.net', 'example.edu', 'example.co',
