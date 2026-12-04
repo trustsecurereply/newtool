@@ -3075,7 +3075,7 @@ function isValidName(name, title, irrelevantPhrases) {
       const nameParts = (chosen.name || '').split(/\s+/).filter(Boolean);
       sender = {
         first_name: nameParts[0] || 'Team',
-        last_name: nameParts.slice(1).join(' ') || 'Member',
+        last_name: nameParts.slice(1).join(' ') || '',
         email: chosen.email || '',
         title: chosen.title || ''
       };
