@@ -455,6 +455,91 @@ function saveLeads(leads) {
   }
 }
 
+// Helper function to filter out junk/placeholder emails
+function isJunkEmail(email) {
+  if (!email || typeof email !== 'string') {
+    return true;
+  }
+
+  const emailLower = email.toLowerCase().trim();
+  const atIndex = emailLower.indexOf('@');
+
+  if (atIndex <= 0 || atIndex === emailLower.length - 1) {
+    return true;
+  }
+
+  const localPart = emailLower.substring(0, atIndex);
+  const domain = emailLower.substring(atIndex + 1);
+
+  // Reject junk domains
+  const junkDomains = [
+    'example.com', 'example.org', 'example.net', 'example.edu', 'example.co',
+    'test.com', 'test.org', 'test.net', 'test.edu',
+    'mydomain.com', 'yourdomain.com', 'domain.com', 'domain.net',
+    'localhost', 'localhost.localdomain',
+    'email.com', 'email.net', 'email.org',
+    'sample.com', 'sample.org', 'sample.net',
+    'dummy.com', 'dummy.net', 'dummy.org',
+    'fake.com', 'fake.net', 'fake.org',
+    'placeholder.com', 'placeholder.net',
+    'invalid.com', 'invalid.net', 'invalid.org',
+    'none.com', 'none.net',
+    'null.com', 'null.net',
+  ];
+
+  if (junkDomains.includes(domain)) {
+    return true;
+  }
+
+  // Reject domains ending with .example, .test, .invalid, .localhost (reserved TLDs)
+  if (domain.endsWith('.example') || domain.endsWith('.test') ||
+      domain.endsWith('.invalid') || domain.endsWith('.localhost')) {
+    return true;
+  }
+
+  // Reject junk local parts
+  const junkLocalParts = [
+    'you', 'your', 'member', 'members', 'example', 'examples',
+    'test', 'tests', 'testing', 'demo', 'demos', 'sample', 'samples',
+    'user', 'users', 'usr', 'u', 'me', 'i',
+    'admin', 'administrator', 'root', 'guest', 'guest1',
+    'noreply', 'no-reply', 'no_reply', 'donotreply', 'do-not-reply',
+    'postmaster', 'hostmaster', 'mailer', 'mailer-daemon',
+    'webmaster', 'undisclosed-recipients',
+    'info', 'sales', 'support', 'help', 'contact', 'contactus',
+    'billing', 'accounts', 'finance', 'hr', 'legal',
+    'press', 'media', 'news', 'events', 'careers', 'jobs',
+    'recruiting', 'partnerships', 'business', 'development',
+    'investors', 'board', 'leadership', 'executives',
+    'management', 'staff', 'personnel', 'directory',
+    'phone', 'fax', 'address', 'location', 'map', 'directions',
+    'office', 'headquarters', 'branch', 'department',
+    'division', 'group', 'committee', 'association', 'organization',
+    'john.doe', 'jane.doe', 'john.doe@example', 'test.user',
+    'test1', 'test2', 'user1', 'user2', 'user123',
+    'email', 'emails', 'mail', 'mails', 'message', 'messages',
+    'notification', 'notifications', 'alert', 'alerts',
+    'system', 'daemon', 'cron', 'automated', 'automation',
+    'security', 'abuse', 'privacy', 'terms', 'legal',
+  ];
+
+  if (junkLocalParts.includes(localPart)) {
+    return true;
+  }
+
+  // Reject local parts that are just numbers or single characters
+  if (/^\d+$/.test(localPart) || localPart.length <= 1) {
+    return true;
+  }
+
+  // Reject local parts that look like placeholder patterns
+  if (/^(user|test|demo|sample|example|member|you|admin|mail|email|mail\d+)$/i.test(localPart)) {
+    return true;
+  }
+
+  return false;
+}
+
 // Helper function to format email local part as a name
 function formatEmailLocalPartAsName(email) {
   if (!email || typeof email !== 'string') {
@@ -2411,7 +2496,11 @@ async function extractEmailsFromWebsite(url, browser) {
           const content = await page.content();
           const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi;
           const foundEmails = content.match(emailRegex) || [];
-          foundEmails.forEach(email => scrapedEmails.add(email)); // Scraped emails are added here
+          foundEmails.forEach(email => {
+            if (!isJunkEmail(email)) {
+              scrapedEmails.add(email);
+            }
+          }); // Scraped emails are added here
 
           // Extract emails from mailto: links
           const mailtoLinks = await page.$$eval('a[href*="mailto:"]', anchors =>
@@ -2420,7 +2509,7 @@ async function extractEmailsFromWebsite(url, browser) {
           mailtoLinks.forEach(href => {
             try {
               const mailtoMatch = href.match(/mailto:([^?&]+)/);
-              if (mailtoMatch && mailtoMatch[1]) {
+              if (mailtoMatch && mailtoMatch[1] && !isJunkEmail(mailtoMatch[1])) {
                 scrapedEmails.add(mailtoMatch[1]);
               }
             } catch (e) {
@@ -3041,7 +3130,7 @@ function isValidName(name, title, irrelevantPhrases) {
           peopleOnPage.forEach(person => {
             if (scrapedPeople.length < CONFIG.maxPeopleToScrape) {
               scrapedPeople.push(person);
-              if (person.email) scrapedEmails.add(person.email);
+              if (person.email && !isJunkEmail(person.email)) scrapedEmails.add(person.email);
             }
           });
         })
